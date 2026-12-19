@@ -220,4 +220,143 @@ func checkLifecycle(t *testing.T, pool *pgxpool.Pool, client *http.Client, base 
 	if status, _ := post("/"+future.ID.String()+"/checkin", url.Values{"version": {strconv.Itoa(int(future.Version))}}); status != 422 {
 		t.Fatalf("early check-in accepted %d", status)
 	}
+	checkCleaning(t, pool, client, base, post, ids)
+}
+
+// The next guest enters a room only after the previous one checked out and the room was cleaned (spec 16).
+func checkCleaning(t *testing.T, pool *pgxpool.Pool, client *http.Client, base string, post func(string, url.Values) (int, db.Reservation), ids []int64) {
+	ctx := t.Context()
+	day := func(offset int) string { return todayJST().Time.AddDate(0, 0, offset).Format("2006-01-02") }
+	v := func(d db.Reservation) string { return strconv.Itoa(int(d.Version)) }
+	cleaned := func(room int64) int {
+		t.Helper()
+		req, _ := http.NewRequest("POST", base+"/api/rooms/"+strconv.FormatInt(room, 10)+"/cleaned", nil)
+		req.Header.Set("X-Staff-ID", "front")
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	ready := func() db.Reservation {
+		t.Helper()
+		status, d := post("", url.Values{"booker_name": {"清掃"}, "phone": {"090-0000-0041"}, "adults": {"1"}, "children": {"0"},
+			"room_type": {"和室"}, "check_in": {day(0)}, "check_out": {day(1)}})
+		if status != 201 {
+			t.Fatalf("cleaning draft %d", status)
+		}
+		if status, d = post("/"+d.ID.String()+"/confirm", url.Values{"version": {v(d)}, "room_id": {strconv.FormatInt(ids[1], 10)}}); status != 200 {
+			t.Fatalf("cleaning confirm %d", status)
+		}
+		if status, d = post("/"+d.ID.String()+"/guests", url.Values{"version": {v(d)}, "guests": {`[{"name":"清掃 確認","kana":""}]`}}); status != 200 {
+			t.Fatalf("cleaning guests %d", status)
+		}
+		return d
+	}
+	// The earlier checkout left room ids[1] waiting for cleaning.
+	next := ready()
+	if status, _ := post("/"+next.ID.String()+"/checkin", url.Values{"version": {v(next)}}); status != 422 {
+		t.Fatalf("check-in before cleaning accepted %d", status)
+	}
+	if status := cleaned(ids[1]); status != 204 {
+		t.Fatalf("cleaned %d", status)
+	}
+	if status := cleaned(ids[1]); status != 409 {
+		t.Fatalf("second cleaned %d", status)
+	}
+	status, next := post("/"+next.ID.String()+"/checkin", url.Values{"version": {v(next)}})
+	if status != 200 {
+		t.Fatalf("check-in after cleaning %d", status)
+	}
+	// Simulate an overstay: the guest's dates are in the past but they have not checked out.
+	for _, sql := range []string{
+		`UPDATE reservations SET check_in=$2::date, check_out=$3::date, actual_check_in=$2::date WHERE id=$1`,
+		`UPDATE room_periods SET starts_on=$2::date, ends_on=$3::date WHERE reservation_id=$1 AND released_at IS NULL`,
+	} {
+		if _, err := pool.Exec(ctx, sql, next.ID, day(-2), day(0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next, _ = db.New(pool).GetReservation(ctx, next.ID)
+	week, err := db.New(pool).RoomWeek(ctx, todayJST())
+	shown := false
+	for _, r := range week {
+		shown = shown || (r.ID == ids[1] && r.ReservationState.String == "staying")
+	}
+	if err != nil || !shown {
+		t.Fatal("board must keep showing a guest past departure who has not checked out", err)
+	}
+	arriving := ready()
+	if status, _ := post("/"+arriving.ID.String()+"/checkin", url.Values{"version": {v(arriving)}}); status != 422 {
+		t.Fatalf("check-in into an overstayed room accepted %d", status)
+	}
+	if status, _ := post("/"+next.ID.String()+"/checkout", url.Values{"version": {v(next)}}); status != 200 {
+		t.Fatalf("overstay checkout %d", status)
+	}
+	if status, _ := post("/"+arriving.ID.String()+"/checkin", url.Values{"version": {v(arriving)}}); status != 422 {
+		t.Fatalf("check-in right after checkout, before cleaning, accepted %d", status)
+	}
+	if status := cleaned(ids[1]); status != 204 {
+		t.Fatalf("cleaned after overstay %d", status)
+	}
+	if status, arriving = post("/"+arriving.ID.String()+"/checkin", url.Values{"version": {v(arriving)}}); status != 200 {
+		t.Fatalf("check-in after overstay cleared %d", status)
+	}
+	// Moving a staying guest leaves the old room waiting for cleaning.
+	if status, _ := post("/"+arriving.ID.String()+"/move", url.Values{"version": {v(arriving)}, "room_id": {strconv.FormatInt(ids[0], 10)}}); status != 200 {
+		t.Fatalf("in-stay move %d", status)
+	}
+	arriving, _ = db.New(pool).GetReservation(ctx, arriving.ID)
+	board := func() (cleaning bool) {
+		t.Helper()
+		req, _ := http.NewRequest("GET", base+"/api/rooms?from="+day(0), nil)
+		req.Header.Set("X-Staff-ID", "front")
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var rows []db.RoomWeekRow
+		if err := json.NewDecoder(res.Body).Decode(&rows); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			if r.ID == ids[1] {
+				return r.NeedsCleaning
+			}
+		}
+		t.Fatal("room missing from board")
+		return false
+	}
+	if !board() {
+		t.Fatal("board must show the vacated room as waiting for cleaning")
+	}
+	// Moving back into the uncleaned room is rejected and leaves the current room untouched.
+	if status, _ := post("/"+arriving.ID.String()+"/move", url.Values{"version": {v(arriving)}, "room_id": {strconv.FormatInt(ids[1], 10)}}); status != 422 {
+		t.Fatalf("in-stay move into an uncleaned room accepted %d", status)
+	}
+	if stay, err := db.New(pool).FindActiveStay(ctx, arriving.ID); err != nil || stay.RoomID != ids[0] {
+		t.Fatal("rejected move changed the stay", err)
+	}
+	if status := cleaned(ids[1]); status != 204 || board() {
+		t.Fatalf("cleaning not cleared on the board %d", status)
+	}
+	var cleanedBy int64
+	if err := pool.QueryRow(ctx, `SELECT cleaned_by FROM room_periods WHERE room_id=$1 AND vacated_at IS NOT NULL ORDER BY cleaned_at DESC LIMIT 1`, ids[1]).Scan(&cleanedBy); err != nil || cleanedBy == 0 {
+		t.Fatal("cleaning must record who cleaned", err)
+	}
+	// Check-in on the departure date is rejected.
+	late := ready()
+	for _, sql := range []string{
+		`UPDATE reservations SET check_in=$2::date, check_out=$3::date WHERE id=$1`,
+		`UPDATE room_periods SET starts_on=$2::date, ends_on=$3::date WHERE reservation_id=$1 AND released_at IS NULL`,
+	} {
+		if _, err := pool.Exec(ctx, sql, late.ID, day(-1), day(0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if status, _ := post("/"+late.ID.String()+"/checkin", url.Values{"version": {v(late)}}); status != 422 {
+		t.Fatalf("check-in on the departure date accepted %d", status)
+	}
 }

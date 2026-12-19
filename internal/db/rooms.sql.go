@@ -178,18 +178,25 @@ func (q *Queries) BlockRoom(ctx context.Context, arg BlockRoomParams) (int64, er
 const exchangeStay = `-- name: ExchangeStay :execrows
 UPDATE room_periods
 SET ends_on = CASE WHEN $1::date > starts_on THEN $1::date ELSE ends_on END,
-    released_at = now(), released_by = $2::bigint
-WHERE id = $3 AND released_at IS NULL
+    released_at = now(), released_by = $2::bigint,
+    vacated_at = CASE WHEN $3::boolean THEN now() END
+WHERE id = $4 AND released_at IS NULL
 `
 
 type ExchangeStayParams struct {
 	Effective pgtype.Date `json:"effective"`
 	Actor     int64       `json:"actor"`
+	Vacated   bool        `json:"vacated"`
 	ID        int64       `json:"id"`
 }
 
 func (q *Queries) ExchangeStay(ctx context.Context, arg ExchangeStayParams) (int64, error) {
-	result, err := q.db.Exec(ctx, exchangeStay, arg.Effective, arg.Actor, arg.ID)
+	result, err := q.db.Exec(ctx, exchangeStay,
+		arg.Effective,
+		arg.Actor,
+		arg.Vacated,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -251,18 +258,50 @@ func (q *Queries) GetRoom(ctx context.Context, id int64) (Room, error) {
 	return i, err
 }
 
+const lockRoom = `-- name: LockRoom :one
+SELECT id FROM rooms WHERE id = $1 FOR UPDATE
+`
+
+// Serializes entry decisions for one room (lock order: reservation, stay period, room).
+func (q *Queries) LockRoom(ctx context.Context, id int64) (int64, error) {
+	row := q.db.QueryRow(ctx, lockRoom, id)
+	var id_2 int64
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
+const markRoomCleaned = `-- name: MarkRoomCleaned :execrows
+UPDATE room_periods SET cleaned_at = now(), cleaned_by = $1::bigint
+WHERE room_id = $2 AND vacated_at IS NOT NULL AND cleaned_at IS NULL
+`
+
+type MarkRoomCleanedParams struct {
+	Actor  int64 `json:"actor"`
+	RoomID int64 `json:"room_id"`
+}
+
+func (q *Queries) MarkRoomCleaned(ctx context.Context, arg MarkRoomCleanedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markRoomCleaned, arg.Actor, arg.RoomID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const releaseReservationStays = `-- name: ReleaseReservationStays :execrows
-UPDATE room_periods SET released_at = now(), released_by = $2::bigint
+UPDATE room_periods SET released_at = now(), released_by = $2::bigint,
+    vacated_at = CASE WHEN $3::boolean THEN now() END
 WHERE reservation_id = $1 AND kind = 'stay' AND released_at IS NULL
 `
 
 type ReleaseReservationStaysParams struct {
 	ReservationID pgtype.UUID `json:"reservation_id"`
 	Actor         int64       `json:"actor"`
+	Vacated       bool        `json:"vacated"`
 }
 
 func (q *Queries) ReleaseReservationStays(ctx context.Context, arg ReleaseReservationStaysParams) (int64, error) {
-	result, err := q.db.Exec(ctx, releaseReservationStays, arg.ReservationID, arg.Actor)
+	result, err := q.db.Exec(ctx, releaseReservationStays, arg.ReservationID, arg.Actor, arg.Vacated)
 	if err != nil {
 		return 0, err
 	}
@@ -305,13 +344,39 @@ func (q *Queries) ReleaseStay(ctx context.Context, arg ReleaseStayParams) (int64
 	return result.RowsAffected(), nil
 }
 
+const roomEntryBlocked = `-- name: RoomEntryBlocked :one
+SELECT EXISTS (
+    SELECT 1 FROM room_periods p LEFT JOIN reservations res ON res.id = p.reservation_id
+    WHERE p.room_id = $1 AND p.kind = 'stay'
+      AND ((p.vacated_at IS NOT NULL AND p.cleaned_at IS NULL)
+        OR (p.released_at IS NULL AND res.state = 'staying' AND p.reservation_id <> $2))
+)::boolean
+`
+
+type RoomEntryBlockedParams struct {
+	RoomID        int64       `json:"room_id"`
+	ReservationID pgtype.UUID `json:"reservation_id"`
+}
+
+// Entry needs the room cleaned and no other guest still checked in (e.g. staying past their departure date).
+func (q *Queries) RoomEntryBlocked(ctx context.Context, arg RoomEntryBlockedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, roomEntryBlocked, arg.RoomID, arg.ReservationID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const roomWeek = `-- name: RoomWeek :many
 SELECT r.id, r.number, r.floor, r.room_type, r.capacity, r.area, r.beds, r.equipment,
        r.available_from, r.available_until,
        p.id AS block_id, p.kind, p.starts_on, p.ends_on, p.reason,
-       res.booker_name, res.reservation_no, res.state AS reservation_state
+       res.booker_name, res.reservation_no, res.state AS reservation_state,
+       EXISTS (SELECT 1 FROM room_periods c WHERE c.room_id = r.id AND c.vacated_at IS NOT NULL AND c.cleaned_at IS NULL) AS needs_cleaning
 FROM rooms r LEFT JOIN room_periods p ON p.room_id=r.id AND p.released_at IS NULL
-    AND p.starts_on < $1::date + 7 AND p.ends_on > $1::date
+    AND p.starts_on < $1::date + 7
+    AND (p.ends_on > $1::date
+      -- guests past their departure date who have not checked out still occupy the room
+      OR EXISTS (SELECT 1 FROM reservations s WHERE s.id = p.reservation_id AND s.state = 'staying'))
 LEFT JOIN reservations res ON res.id=p.reservation_id
 ORDER BY length(r.number), r.number, p.starts_on
 `
@@ -335,6 +400,7 @@ type RoomWeekRow struct {
 	BookerName       pgtype.Text    `json:"booker_name"`
 	ReservationNo    pgtype.Text    `json:"reservation_no"`
 	ReservationState pgtype.Text    `json:"reservation_state"`
+	NeedsCleaning    bool           `json:"needs_cleaning"`
 }
 
 func (q *Queries) RoomWeek(ctx context.Context, weekStart pgtype.Date) ([]RoomWeekRow, error) {
@@ -365,6 +431,7 @@ func (q *Queries) RoomWeek(ctx context.Context, weekStart pgtype.Date) ([]RoomWe
 			&i.BookerName,
 			&i.ReservationNo,
 			&i.ReservationState,
+			&i.NeedsCleaning,
 		); err != nil {
 			return nil, err
 		}

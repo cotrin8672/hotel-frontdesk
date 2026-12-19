@@ -148,14 +148,28 @@ func cancelReservation(ctx context.Context, q *db.Queries, cur db.Reservation, a
 	if (cur.State != "draft" && cur.State != "confirmed") || reason == "" || len([]rune(reason)) > 200 {
 		return db.Reservation{}, errInvalidState
 	}
-	if _, err := q.ReleaseReservationStays(ctx, db.ReleaseReservationStaysParams{ReservationID: cur.ID, Actor: actor.ID}); err != nil {
+	if _, err := q.ReleaseReservationStays(ctx, db.ReleaseReservationStaysParams{ReservationID: cur.ID, Actor: actor.ID, Vacated: false}); err != nil {
 		return db.Reservation{}, err
 	}
 	return q.SetReservationState(ctx, db.SetReservationStateParams{ID: cur.ID, State: "cancelled"})
 }
 
+// roomReady rejects entry while the room waits for cleaning or holds a guest who has not checked out.
+func roomReady(ctx context.Context, q *db.Queries, roomID int64, id pgtype.UUID) error {
+	if _, err := q.LockRoom(ctx, roomID); err != nil {
+		return err
+	}
+	blocked, err := q.RoomEntryBlocked(ctx, db.RoomEntryBlockedParams{RoomID: roomID, ReservationID: id})
+	if err == nil && blocked {
+		err = errInvalidState
+	}
+	return err
+}
+
 func checkinReservation(ctx context.Context, q *db.Queries, cur db.Reservation) (db.Reservation, error) {
-	if cur.State != "confirmed" || todayJST().Time.Before(cur.CheckIn.Time) {
+	todayDate := todayJST()
+	today := todayDate.Time
+	if cur.State != "confirmed" || today.Before(cur.CheckIn.Time) || !today.Before(cur.CheckOut.Time) {
 		return db.Reservation{}, errInvalidState
 	}
 	guests, err := q.ListGuests(ctx, cur.ID)
@@ -165,17 +179,21 @@ func checkinReservation(ctx context.Context, q *db.Queries, cur db.Reservation) 
 	if len(guests) == 0 {
 		return db.Reservation{}, errInvalidState
 	}
-	if _, err := q.ActiveStay(ctx, cur.ID); err != nil {
+	stay, err := q.ActiveStay(ctx, cur.ID)
+	if err != nil {
 		return db.Reservation{}, err
 	}
-	return q.SetReservationState(ctx, db.SetReservationStateParams{ID: cur.ID, State: "staying", ActualCheckIn: todayJST()})
+	if err := roomReady(ctx, q, stay.RoomID, cur.ID); err != nil {
+		return db.Reservation{}, err
+	}
+	return q.SetReservationState(ctx, db.SetReservationStateParams{ID: cur.ID, State: "staying", ActualCheckIn: todayDate})
 }
 
 func checkoutReservation(ctx context.Context, q *db.Queries, cur db.Reservation, actor db.CurrentStaffRow) (db.Reservation, error) {
 	if cur.State != "staying" {
 		return db.Reservation{}, errInvalidState
 	}
-	if _, err := q.ReleaseReservationStays(ctx, db.ReleaseReservationStaysParams{ReservationID: cur.ID, Actor: actor.ID}); err != nil {
+	if _, err := q.ReleaseReservationStays(ctx, db.ReleaseReservationStaysParams{ReservationID: cur.ID, Actor: actor.ID, Vacated: true}); err != nil {
 		return db.Reservation{}, err
 	}
 	return q.SetReservationState(ctx, db.SetReservationStateParams{ID: cur.ID, State: "completed", ActualCheckOut: todayJST()})
@@ -211,7 +229,13 @@ func moveReservation(ctx context.Context, q *db.Queries, cur db.Reservation, act
 	if !roomFits(room, effective.Time, active.EndsOn.Time, party) {
 		return db.Reservation{}, errInvalidState
 	}
-	if _, err := q.ExchangeStay(ctx, db.ExchangeStayParams{ID: active.ID, Effective: effective, Actor: actor.ID}); err != nil {
+	staying := cur.State == "staying"
+	if staying {
+		if err := roomReady(ctx, q, room.ID, cur.ID); err != nil {
+			return db.Reservation{}, err
+		}
+	}
+	if _, err := q.ExchangeStay(ctx, db.ExchangeStayParams{ID: active.ID, Effective: effective, Actor: actor.ID, Vacated: staying}); err != nil {
 		return db.Reservation{}, err
 	}
 	if err := stayRoom(ctx, q, cur.ID, room, effective, active.EndsOn, "部屋移動", actor); err != nil {

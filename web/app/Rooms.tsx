@@ -3,6 +3,7 @@ import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 type Room = {
   id: number; number: string; floor: string; room_type: string; capacity: number;
   area: number | null; beds: string; equipment: string; available_from: string | null; available_until: string | null;
+  needs_cleaning: boolean;
 };
 type Block = { block_id: number | null; kind?: "block" | "stay"; starts_on: string; ends_on: string; reason: string; booker_name?: string | null; reservation_no?: string | null; reservation_state?: string | null };
 type Row = Room & Block;
@@ -69,6 +70,22 @@ export default function Rooms(p: { login: string; admin: boolean; expired(): voi
       setBusy(false);
     }
   }
+  async function markCleaned(room: Room) {
+    if (busy()) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/rooms/${room.id}/cleaned`, {method: "POST", headers: headers(), signal: AbortSignal.timeout(8000)});
+      if (res.status === 401) return p.expired();
+      if (res.status !== 204 && res.status !== 409) throw new Error();
+      await load(start());
+      if (res.status === 409 && !error()) setError(`${room.number}は別の担当者が清掃完了を記録済みです。`);
+    } catch {
+      setError("保存結果が不明です。客室表を再読み込みして清掃状態を確認してください。");
+    } finally {
+      setBusy(false);
+    }
+  }
   function show(value?: ReturnType<typeof cell>) {
     setError("");
     setCell(value);
@@ -80,7 +97,7 @@ export default function Rooms(p: { login: string; admin: boolean; expired(): voi
       <header><h2>客室表 <small>{rooms().length}室</small></h2>
         <Show when={p.admin}><button onClick={() => show()}>＋ 客室登録</button></Show>
       </header>
-      <p>確定・宿泊中の客室割当と休止を表示しています。「休止なし」は販売可能な空室を意味しません。</p>
+      <p>確定・宿泊中の客室割当と休止を表示しています。「休止なし」は販売可能な空室を意味しません。清掃待ちの部屋は清掃完了を記録するまでチェックインできません。</p>
       <nav aria-label="表示期間">
         <button onClick={() => void load(add(start(), -7))}>前の7日</button>
         <input aria-label="表示開始日" type="date" min="0001-01-01" max="9999-12-25" value={start()}
@@ -99,7 +116,14 @@ export default function Rooms(p: { login: string; admin: boolean; expired(): voi
           <tbody><For each={rooms()}>{room => {
             const periods = rows().filter(r => r.id === room.id && r.block_id);
             return <tr><th scope="row"><strong>{room.number}</strong> {room.floor}
-              <small>{room.room_type} · {room.capacity}名</small></th>
+              <small>{room.room_type} · {room.capacity}名</small>
+              <For each={periods.filter(b => b.reservation_state === "staying" && b.ends_on <= today())}>{b =>
+                <span class="mt-1 block text-xs text-rose-700">{b.ends_on < today() ? "出発日超過" : "本日出発"}・未チェックアウト {b.reservation_no}</span>}
+              </For>
+              <Show when={room.needs_cleaning}>
+                <span class="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-amber-800"><span class="h-2 w-2 shrink-0 rounded-full bg-amber-500" />清掃待ち
+                  <button class="ml-auto" aria-label={`${room.number} 清掃完了を記録`} onClick={() => void markCleaned(room)}>清掃完了</button></span>
+              </Show></th>
               <For each={days()}>{day => {
                 const period = periods.find(b => b.starts_on <= day && day < b.ends_on);
                 const stay = period?.kind === "stay";

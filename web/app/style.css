@@ -52,6 +52,7 @@ dd { margin: .15rem 0 .4rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .rooms .occupied { background: #ccfbf1; color: #115e59; font-weight: 700; }
 .rooms .blocked { background: #ffedd5; color: #9a3412; font-weight: 700; }
 .rooms button { width: 100%; min-height: 4rem; padding: .4rem; background: white; color: #57534e; font-weight: 400; }
+.rooms th button { width: auto; min-height: 0; padding: .1rem .5rem; font-size: .75rem; }
 .rooms button small { color: inherit; font-size: .65rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 dialog { margin: auto; color: #292524; border: 1px solid #e7e5e4; padding: 1.25rem; border-radius: .75rem; width: min(38rem,94vw); overflow-wrap: anywhere; }
 .desk dialog fieldset { margin: 0; }

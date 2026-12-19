@@ -9,9 +9,13 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10);
 SELECT r.id, r.number, r.floor, r.room_type, r.capacity, r.area, r.beds, r.equipment,
        r.available_from, r.available_until,
        p.id AS block_id, p.kind, p.starts_on, p.ends_on, p.reason,
-       res.booker_name, res.reservation_no, res.state AS reservation_state
+       res.booker_name, res.reservation_no, res.state AS reservation_state,
+       EXISTS (SELECT 1 FROM room_periods c WHERE c.room_id = r.id AND c.vacated_at IS NOT NULL AND c.cleaned_at IS NULL) AS needs_cleaning
 FROM rooms r LEFT JOIN room_periods p ON p.room_id=r.id AND p.released_at IS NULL
-    AND p.starts_on < sqlc.arg(week_start)::date + 7 AND p.ends_on > sqlc.arg(week_start)::date
+    AND p.starts_on < sqlc.arg(week_start)::date + 7
+    AND (p.ends_on > sqlc.arg(week_start)::date
+      -- guests past their departure date who have not checked out still occupy the room
+      OR EXISTS (SELECT 1 FROM reservations s WHERE s.id = p.reservation_id AND s.state = 'staying'))
 LEFT JOIN reservations res ON res.id=p.reservation_id
 ORDER BY length(r.number), r.number, p.starts_on;
 
@@ -62,11 +66,30 @@ UPDATE room_periods SET released_at = now(), released_by = sqlc.arg(actor)::bigi
 WHERE id = $1 AND released_at IS NULL;
 
 -- name: ReleaseReservationStays :execrows
-UPDATE room_periods SET released_at = now(), released_by = sqlc.arg(actor)::bigint
+UPDATE room_periods SET released_at = now(), released_by = sqlc.arg(actor)::bigint,
+    vacated_at = CASE WHEN sqlc.arg(vacated)::boolean THEN now() END
 WHERE reservation_id = $1 AND kind = 'stay' AND released_at IS NULL;
 
 -- name: ExchangeStay :execrows
 UPDATE room_periods
 SET ends_on = CASE WHEN sqlc.arg(effective)::date > starts_on THEN sqlc.arg(effective)::date ELSE ends_on END,
-    released_at = now(), released_by = sqlc.arg(actor)::bigint
+    released_at = now(), released_by = sqlc.arg(actor)::bigint,
+    vacated_at = CASE WHEN sqlc.arg(vacated)::boolean THEN now() END
 WHERE id = sqlc.arg(id) AND released_at IS NULL;
+
+-- Serializes entry decisions for one room (lock order: reservation, stay period, room).
+-- name: LockRoom :one
+SELECT id FROM rooms WHERE id = $1 FOR UPDATE;
+
+-- Entry needs the room cleaned and no other guest still checked in (e.g. staying past their departure date).
+-- name: RoomEntryBlocked :one
+SELECT EXISTS (
+    SELECT 1 FROM room_periods p LEFT JOIN reservations res ON res.id = p.reservation_id
+    WHERE p.room_id = sqlc.arg(room_id) AND p.kind = 'stay'
+      AND ((p.vacated_at IS NOT NULL AND p.cleaned_at IS NULL)
+        OR (p.released_at IS NULL AND res.state = 'staying' AND p.reservation_id <> sqlc.arg(reservation_id)))
+)::boolean;
+
+-- name: MarkRoomCleaned :execrows
+UPDATE room_periods SET cleaned_at = now(), cleaned_by = sqlc.arg(actor)::bigint
+WHERE room_id = sqlc.arg(room_id) AND vacated_at IS NOT NULL AND cleaned_at IS NULL;

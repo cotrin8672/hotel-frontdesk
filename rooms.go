@@ -79,6 +79,23 @@ func roomRoutes(mux *http.ServeMux, pool *pgxpool.Pool) {
 		rows, err := q.RoomWeek(r.Context(), start)
 		reply(w, 200, rows, err)
 	})
+	mux.HandleFunc("POST /api/rooms/{id}/cleaned", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			w.WriteHeader(404)
+			return
+		}
+		user := r.Context().Value(staffKey{}).(db.CurrentStaffRow)
+		n, err := q.MarkRoomCleaned(r.Context(), db.MarkRoomCleanedParams{RoomID: id, Actor: user.ID})
+		switch {
+		case err != nil:
+			w.WriteHeader(503)
+		case n == 0: // already cleaned by someone else, or nothing to clean
+			w.WriteHeader(409)
+		default:
+			w.WriteHeader(204)
+		}
+	})
 	admin := func(zero int, action func(context.Context, int64, url.Values) (int64, error)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			user := r.Context().Value(staffKey{}).(db.CurrentStaffRow)

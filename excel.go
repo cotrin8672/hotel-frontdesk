@@ -110,7 +110,7 @@ func exportDraft(q *db.Queries) http.HandlerFunc {
 			w.WriteHeader(404)
 			return
 		}
-		d, err := q.GetDraft(r.Context(), id)
+		d, err := q.GetReservation(r.Context(), id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			w.WriteHeader(404)
 			return

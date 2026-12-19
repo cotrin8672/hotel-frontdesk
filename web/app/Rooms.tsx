@@ -4,7 +4,7 @@ type Room = {
   id: number; number: string; floor: string; room_type: string; capacity: number;
   area: number | null; beds: string; equipment: string; available_from: string | null; available_until: string | null;
 };
-type Block = { block_id: number | null; starts_on: string; ends_on: string; reason: string };
+type Block = { block_id: number | null; kind?: "block" | "stay"; starts_on: string; ends_on: string; reason: string; booker_name?: string | null; reservation_no?: string | null; reservation_state?: string | null };
 type Row = Room & Block;
 const today = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date());
 const label = new Intl.DateTimeFormat("ja-JP", { month: "numeric", day: "numeric", weekday: "short", timeZone: "UTC" });
@@ -80,7 +80,7 @@ export default function Rooms(p: { login: string; admin: boolean; expired(): voi
       <header><h2>客室表 <small>{rooms().length}室</small></h2>
         <Show when={p.admin}><button onClick={() => show()}>＋ 客室登録</button></Show>
       </header>
-      <p>休止状況のみを表示しています。「休止なし」は販売可能な空室を意味しません。</p>
+      <p>確定・宿泊中の客室割当と休止を表示しています。「休止なし」は販売可能な空室を意味しません。</p>
       <nav aria-label="表示期間">
         <button onClick={() => void load(add(start(), -7))}>前の7日</button>
         <input aria-label="表示開始日" type="date" min="0001-01-01" max="9999-12-25" value={start()}
@@ -97,16 +97,18 @@ export default function Rooms(p: { login: string; admin: boolean; expired(): voi
             <For each={days()}>{day => <th scope="col">{label.format(new Date(day))}</th>}</For>
           </tr></thead>
           <tbody><For each={rooms()}>{room => {
-            const blocks = rows().filter(r => r.id === room.id && r.block_id);
+            const periods = rows().filter(r => r.id === room.id && r.block_id);
             return <tr><th scope="row"><strong>{room.number}</strong> {room.floor}
               <small>{room.room_type} · {room.capacity}名</small></th>
               <For each={days()}>{day => {
-                const block = blocks.find(b => b.starts_on <= day && day < b.ends_on);
+                const period = periods.find(b => b.starts_on <= day && day < b.ends_on);
+                const stay = period?.kind === "stay";
+                const text = stay ? (period!.reservation_state === "staying" ? "宿泊中" : "到着予定") : period ? "休止" : null;
                 const outside = (room.available_from && day < room.available_from) || (room.available_until && day >= room.available_until);
-                return <td><button classList={{blocked: !!block}}
-                  aria-label={`${room.number} ${day} ${block ? "休止" : outside ? "利用期間外" : "休止なし"}`}
-                  onClick={() => show({room, day, block})}>{block ? "休止" : outside ? "期間外" : "休止なし"}
-                  <Show when={block}><small>{block!.reason}</small></Show>
+                return <td><button classList={{blocked: period?.kind === "block", occupied: stay}}
+                  aria-label={`${room.number} ${day} ${text ?? (outside ? "利用期間外" : "休止なし")}`}
+                  onClick={() => show({room, day, block: period})}>{text ?? (outside ? "期間外" : "休止なし")}
+                  <Show when={period}><small>{stay ? `${period!.booker_name ?? ""}${period!.reservation_no ?? ""}` : period!.reason}</small></Show>
                 </button></td>;
               }}</For>
             </tr>;
@@ -147,10 +149,13 @@ export default function Rooms(p: { login: string; admin: boolean; expired(): voi
                   <button>期間を指定して休止</button>
                 </div>
               </Show>
-            }>{b => <>
+            }>{b => <Show when={b().kind === "stay"} fallback={<>
               <p class="conflict">{b().starts_on} から休止 ／ {b().ends_on} 再開<br />{b().reason}</p>
               <Show when={p.admin}><button>この休止を全期間解除</button></Show>
-            </>}</Show>
+            </>}>
+              <p class="stay-info">{b().reservation_no} · {b().booker_name}様<br />
+                {b().starts_on} 〜 {b().ends_on}（{b().reservation_state === "staying" ? "宿泊中" : "到着予定"}）</p>
+            </Show>}</Show>
           </>}</Show>
           <Show when={error()}><p role="alert">{error()}</p></Show>
         </fieldset>

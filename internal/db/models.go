@@ -33,4 +33,21 @@ type Reservation struct {
 	BreakfastCount pgtype.Int4        `json:"breakfast_count"`
 	DinnerCount    pgtype.Int4        `json:"dinner_count"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	ActualCheckIn  pgtype.Date        `json:"actual_check_in"`
+	ActualCheckOut pgtype.Date        `json:"actual_check_out"`
+}
+
+type Room struct {
+	ID             int64              `json:"id"`
+	Number         string             `json:"number"`
+	Floor          string             `json:"floor"`
+	RoomType       string             `json:"room_type"`
+	Capacity       int32              `json:"capacity"`
+	Area           pgtype.Numeric     `json:"area"`
+	Beds           string             `json:"beds"`
+	Equipment      string             `json:"equipment"`
+	AvailableFrom  pgtype.Date        `json:"available_from"`
+	AvailableUntil pgtype.Date        `json:"available_until"`
+	CreatedBy      pgtype.Int8        `json:"created_by"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 }

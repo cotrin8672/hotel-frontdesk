@@ -63,6 +63,7 @@ label [role=alert] { display: block; color: #9a301a; padding: .25rem; }
 .rooms th:first-child { position: sticky; left: 0; width: 10rem; background: white; text-align: left; overflow-wrap: anywhere; }
 .rooms small { display: block; }
 .rooms button { width: 100%; min-height: 4rem; padding: .4rem; background: white; color: #47625d; font-weight: 400; }
+.rooms .occupied { background: #e3f2ed; color: #134f44; font-weight: 700; }
 .rooms .blocked { color: #923714; background: #ffe9db; font-weight: 700; }
 .blocked small { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
 dialog { color: inherit; border: 0; padding: 1.4rem; border-radius: .8rem; width: min(38rem,94vw); overflow-wrap: anywhere; }

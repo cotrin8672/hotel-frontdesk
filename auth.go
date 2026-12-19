@@ -85,6 +85,7 @@ func routes(pool *pgxpool.Pool, store scs.Store) http.Handler {
 	protected := http.NewServeMux()
 	draftRoutes(protected, q)
 	roomRoutes(protected, pool)
+	lifecycleRoutes(protected, pool)
 	staffRoutes(protected, pool, authLimit)
 	api.Handle("/api/", requireStaff(q, s, protected))
 	mux := handler(pool.Ping)

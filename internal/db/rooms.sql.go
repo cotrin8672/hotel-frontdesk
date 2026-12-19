@@ -11,6 +11,38 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const activeStay = `-- name: ActiveStay :one
+SELECT p.id, p.room_id, p.starts_on, p.ends_on, r.number, r.room_type, r.capacity
+FROM room_periods p JOIN rooms r ON r.id = p.room_id
+WHERE p.reservation_id = $1 AND p.kind = 'stay' AND p.released_at IS NULL
+FOR UPDATE OF p
+`
+
+type ActiveStayRow struct {
+	ID       int64       `json:"id"`
+	RoomID   int64       `json:"room_id"`
+	StartsOn pgtype.Date `json:"starts_on"`
+	EndsOn   pgtype.Date `json:"ends_on"`
+	Number   string      `json:"number"`
+	RoomType string      `json:"room_type"`
+	Capacity int32       `json:"capacity"`
+}
+
+func (q *Queries) ActiveStay(ctx context.Context, reservationID pgtype.UUID) (ActiveStayRow, error) {
+	row := q.db.QueryRow(ctx, activeStay, reservationID)
+	var i ActiveStayRow
+	err := row.Scan(
+		&i.ID,
+		&i.RoomID,
+		&i.StartsOn,
+		&i.EndsOn,
+		&i.Number,
+		&i.RoomType,
+		&i.Capacity,
+	)
+	return i, err
+}
+
 const addRoom = `-- name: AddRoom :exec
 INSERT INTO rooms (number, floor, room_type, capacity, area, beds, equipment, available_from, available_until, created_by)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
@@ -54,6 +86,64 @@ func (q *Queries) AddRoomType(ctx context.Context, name string) error {
 	return err
 }
 
+const availableRooms = `-- name: AvailableRooms :many
+SELECT r.id, r.number, r.floor, r.room_type, r.capacity, r.area, r.beds, r.equipment, r.available_from, r.available_until, r.created_by, r.created_at FROM rooms r
+WHERE ($1::text = '' OR r.room_type = $1)
+  AND r.capacity >= $2
+  AND (r.available_from IS NULL OR r.available_from <= $3::date)
+  AND (r.available_until IS NULL OR r.available_until >= $4::date)
+  AND NOT EXISTS (
+    SELECT 1 FROM room_periods p WHERE p.room_id = r.id AND p.released_at IS NULL
+      AND daterange(p.starts_on, p.ends_on, '[)') && daterange($3::date, $4::date, '[)')
+  )
+ORDER BY length(r.number), r.number
+`
+
+type AvailableRoomsParams struct {
+	RoomType  string      `json:"room_type"`
+	PartySize int32       `json:"party_size"`
+	StartsOn  pgtype.Date `json:"starts_on"`
+	EndsOn    pgtype.Date `json:"ends_on"`
+}
+
+func (q *Queries) AvailableRooms(ctx context.Context, arg AvailableRoomsParams) ([]Room, error) {
+	rows, err := q.db.Query(ctx, availableRooms,
+		arg.RoomType,
+		arg.PartySize,
+		arg.StartsOn,
+		arg.EndsOn,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Room{}
+	for rows.Next() {
+		var i Room
+		if err := rows.Scan(
+			&i.ID,
+			&i.Number,
+			&i.Floor,
+			&i.RoomType,
+			&i.Capacity,
+			&i.Area,
+			&i.Beds,
+			&i.Equipment,
+			&i.AvailableFrom,
+			&i.AvailableUntil,
+			&i.CreatedBy,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const blockRoom = `-- name: BlockRoom :execrows
 INSERT INTO room_periods (room_id, starts_on, ends_on, reason, created_by)
 SELECT r.id, $1::date, $2::date,
@@ -85,9 +175,103 @@ func (q *Queries) BlockRoom(ctx context.Context, arg BlockRoomParams) (int64, er
 	return result.RowsAffected(), nil
 }
 
+const exchangeStay = `-- name: ExchangeStay :execrows
+UPDATE room_periods
+SET ends_on = CASE WHEN $1::date > starts_on THEN $1::date ELSE ends_on END,
+    released_at = now(), released_by = $2::bigint
+WHERE id = $3 AND released_at IS NULL
+`
+
+type ExchangeStayParams struct {
+	Effective pgtype.Date `json:"effective"`
+	Actor     int64       `json:"actor"`
+	ID        int64       `json:"id"`
+}
+
+func (q *Queries) ExchangeStay(ctx context.Context, arg ExchangeStayParams) (int64, error) {
+	result, err := q.db.Exec(ctx, exchangeStay, arg.Effective, arg.Actor, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const findActiveStay = `-- name: FindActiveStay :one
+SELECT p.id, p.room_id, p.starts_on, p.ends_on, r.number, r.room_type, r.capacity
+FROM room_periods p JOIN rooms r ON r.id = p.room_id
+WHERE p.reservation_id = $1 AND p.kind = 'stay' AND p.released_at IS NULL
+`
+
+type FindActiveStayRow struct {
+	ID       int64       `json:"id"`
+	RoomID   int64       `json:"room_id"`
+	StartsOn pgtype.Date `json:"starts_on"`
+	EndsOn   pgtype.Date `json:"ends_on"`
+	Number   string      `json:"number"`
+	RoomType string      `json:"room_type"`
+	Capacity int32       `json:"capacity"`
+}
+
+func (q *Queries) FindActiveStay(ctx context.Context, reservationID pgtype.UUID) (FindActiveStayRow, error) {
+	row := q.db.QueryRow(ctx, findActiveStay, reservationID)
+	var i FindActiveStayRow
+	err := row.Scan(
+		&i.ID,
+		&i.RoomID,
+		&i.StartsOn,
+		&i.EndsOn,
+		&i.Number,
+		&i.RoomType,
+		&i.Capacity,
+	)
+	return i, err
+}
+
+const getRoom = `-- name: GetRoom :one
+SELECT id, number, floor, room_type, capacity, area, beds, equipment, available_from, available_until, created_by, created_at FROM rooms WHERE id = $1
+`
+
+func (q *Queries) GetRoom(ctx context.Context, id int64) (Room, error) {
+	row := q.db.QueryRow(ctx, getRoom, id)
+	var i Room
+	err := row.Scan(
+		&i.ID,
+		&i.Number,
+		&i.Floor,
+		&i.RoomType,
+		&i.Capacity,
+		&i.Area,
+		&i.Beds,
+		&i.Equipment,
+		&i.AvailableFrom,
+		&i.AvailableUntil,
+		&i.CreatedBy,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const releaseReservationStays = `-- name: ReleaseReservationStays :execrows
+UPDATE room_periods SET released_at = now(), released_by = $2::bigint
+WHERE reservation_id = $1 AND kind = 'stay' AND released_at IS NULL
+`
+
+type ReleaseReservationStaysParams struct {
+	ReservationID pgtype.UUID `json:"reservation_id"`
+	Actor         int64       `json:"actor"`
+}
+
+func (q *Queries) ReleaseReservationStays(ctx context.Context, arg ReleaseReservationStaysParams) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseReservationStays, arg.ReservationID, arg.Actor)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const releaseRoom = `-- name: ReleaseRoom :execrows
 UPDATE room_periods SET released_at=now(), released_by=$1::bigint
-WHERE id=$2 AND released_at IS NULL
+WHERE id=$2 AND kind='block' AND released_at IS NULL
 `
 
 type ReleaseRoomParams struct {
@@ -103,30 +287,54 @@ func (q *Queries) ReleaseRoom(ctx context.Context, arg ReleaseRoomParams) (int64
 	return result.RowsAffected(), nil
 }
 
+const releaseStay = `-- name: ReleaseStay :execrows
+UPDATE room_periods SET released_at = now(), released_by = $2::bigint
+WHERE id = $1 AND released_at IS NULL
+`
+
+type ReleaseStayParams struct {
+	ID    int64 `json:"id"`
+	Actor int64 `json:"actor"`
+}
+
+func (q *Queries) ReleaseStay(ctx context.Context, arg ReleaseStayParams) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseStay, arg.ID, arg.Actor)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const roomWeek = `-- name: RoomWeek :many
 SELECT r.id, r.number, r.floor, r.room_type, r.capacity, r.area, r.beds, r.equipment,
        r.available_from, r.available_until,
-       p.id AS block_id, p.starts_on, p.ends_on, p.reason
+       p.id AS block_id, p.kind, p.starts_on, p.ends_on, p.reason,
+       res.booker_name, res.reservation_no, res.state AS reservation_state
 FROM rooms r LEFT JOIN room_periods p ON p.room_id=r.id AND p.released_at IS NULL
     AND p.starts_on < $1::date + 7 AND p.ends_on > $1::date
+LEFT JOIN reservations res ON res.id=p.reservation_id
 ORDER BY length(r.number), r.number, p.starts_on
 `
 
 type RoomWeekRow struct {
-	ID             int64          `json:"id"`
-	Number         string         `json:"number"`
-	Floor          string         `json:"floor"`
-	RoomType       string         `json:"room_type"`
-	Capacity       int32          `json:"capacity"`
-	Area           pgtype.Numeric `json:"area"`
-	Beds           string         `json:"beds"`
-	Equipment      string         `json:"equipment"`
-	AvailableFrom  pgtype.Date    `json:"available_from"`
-	AvailableUntil pgtype.Date    `json:"available_until"`
-	BlockID        pgtype.Int8    `json:"block_id"`
-	StartsOn       pgtype.Date    `json:"starts_on"`
-	EndsOn         pgtype.Date    `json:"ends_on"`
-	Reason         pgtype.Text    `json:"reason"`
+	ID               int64          `json:"id"`
+	Number           string         `json:"number"`
+	Floor            string         `json:"floor"`
+	RoomType         string         `json:"room_type"`
+	Capacity         int32          `json:"capacity"`
+	Area             pgtype.Numeric `json:"area"`
+	Beds             string         `json:"beds"`
+	Equipment        string         `json:"equipment"`
+	AvailableFrom    pgtype.Date    `json:"available_from"`
+	AvailableUntil   pgtype.Date    `json:"available_until"`
+	BlockID          pgtype.Int8    `json:"block_id"`
+	Kind             pgtype.Text    `json:"kind"`
+	StartsOn         pgtype.Date    `json:"starts_on"`
+	EndsOn           pgtype.Date    `json:"ends_on"`
+	Reason           pgtype.Text    `json:"reason"`
+	BookerName       pgtype.Text    `json:"booker_name"`
+	ReservationNo    pgtype.Text    `json:"reservation_no"`
+	ReservationState pgtype.Text    `json:"reservation_state"`
 }
 
 func (q *Queries) RoomWeek(ctx context.Context, weekStart pgtype.Date) ([]RoomWeekRow, error) {
@@ -150,9 +358,13 @@ func (q *Queries) RoomWeek(ctx context.Context, weekStart pgtype.Date) ([]RoomWe
 			&i.AvailableFrom,
 			&i.AvailableUntil,
 			&i.BlockID,
+			&i.Kind,
 			&i.StartsOn,
 			&i.EndsOn,
 			&i.Reason,
+			&i.BookerName,
+			&i.ReservationNo,
+			&i.ReservationState,
 		); err != nil {
 			return nil, err
 		}
@@ -162,4 +374,32 @@ func (q *Queries) RoomWeek(ctx context.Context, weekStart pgtype.Date) ([]RoomWe
 		return nil, err
 	}
 	return items, nil
+}
+
+const stayRoom = `-- name: StayRoom :one
+INSERT INTO room_periods (room_id, kind, reservation_id, starts_on, ends_on, reason, created_by)
+VALUES ($1, 'stay', $2, $3, $4, $5, $6) RETURNING id
+`
+
+type StayRoomParams struct {
+	RoomID        int64       `json:"room_id"`
+	ReservationID pgtype.UUID `json:"reservation_id"`
+	StartsOn      pgtype.Date `json:"starts_on"`
+	EndsOn        pgtype.Date `json:"ends_on"`
+	Reason        string      `json:"reason"`
+	CreatedBy     int64       `json:"created_by"`
+}
+
+func (q *Queries) StayRoom(ctx context.Context, arg StayRoomParams) (int64, error) {
+	row := q.db.QueryRow(ctx, stayRoom,
+		arg.RoomID,
+		arg.ReservationID,
+		arg.StartsOn,
+		arg.EndsOn,
+		arg.Reason,
+		arg.CreatedBy,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }

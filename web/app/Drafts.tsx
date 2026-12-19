@@ -1,8 +1,9 @@
 import { createSignal, For, onMount, Show } from "solid-js";
 import { choices, Detail, DraftForm, type Draft } from "./DraftForm";
+import StayActions, { stateLabel } from "./StayActions";
 
 type Row = Pick<Draft, "id" | "reservation_no" | "booker_name" | "booker_kana" | "check_in" | "check_out" | "adults" | "children" | "room_type">
-  & { total: number; parking: string; breakfast: string; dinner: string; updated_at: string };
+  & { total: number; state: string; version: number; parking: string; breakfast: string; dinner: string; updated_at: string };
 const today = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date());
 
 export default function Drafts(p: { login: string; expired: () => void }) {
@@ -14,7 +15,7 @@ export default function Drafts(p: { login: string; expired: () => void }) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [issues, setIssues] = createSignal<Record<string,string>>({});
-  let filters = new URLSearchParams();
+  let filters = new URLSearchParams({ state: "all" });
   const total = () => rows()[0]?.total ?? 0;
   function open(d?: Draft, edit = false) {
     setDraft(d);
@@ -77,7 +78,7 @@ export default function Drafts(p: { login: string; expired: () => void }) {
       <Show when={error()}><p role="alert">{error()}</p></Show>
       <Show when={busy()}><span class="loading" role="status">処理中…</span></Show>
       <div hidden={!!draft() || editing()}>
-        <header><h2>予約下書き <small>{total()}件</small></h2><button onClick={() => open(undefined, true)}>＋ 新規予約</button></header>
+        <header><h2>予約一覧 <small>{total()}件</small></h2><button onClick={() => open(undefined, true)}>＋ 新規予約</button></header>
         <form class="filters" onSubmit={e => {
           e.preventDefault();
           const f = new FormData(e.currentTarget);
@@ -91,6 +92,10 @@ export default function Drafts(p: { login: string; expired: () => void }) {
           <label>予約番号・氏名・カナ・電話<input name="q" type="search" autocomplete="off" /></label>
           <label>到着日から<input name="from" type="date" /></label>
           <label>到着日まで<input name="to" type="date" /></label>
+          <label>状態<select name="state">
+            <option value="all">すべて</option><option value="draft">下書き</option><option value="confirmed">確定</option>
+            <option value="staying">宿泊中</option><option value="completed">宿泊完了</option><option value="cancelled">取消</option>
+          </select></label>
           <button>検索</button>
           <For each={["本日到着", "今後の予約", "すべて"]}>{(label,i) =>
             <button type="button" onClick={e => {
@@ -103,13 +108,13 @@ export default function Drafts(p: { login: string; expired: () => void }) {
             }}>{label}</button>}
           </For>
         </form>
-        <Show when={!busy() && !error() && !rows().length}><p>該当する下書きはありません。</p></Show>
+        <Show when={!busy() && !error() && !rows().length}><p>該当する予約はありません。</p></Show>
         <Show when={rows().length > 0}><div class="columns row-labels">
           <span>予約番号</span><span>予約者</span><span>到着 〜 出発</span><span>部屋・人数</span><span>駐車 / 朝食 / 夕食</span><span>最終更新</span>
         </div></Show>
         <For each={rows()}>{row =>
           <button class="columns row" onClick={() => void request(`/${row.id}`, "GET", async res => open(await res.json()))}>
-            <span>{row.reservation_no}</span><strong>{row.booker_name || row.booker_kana || "氏名未入力"}</strong>
+            <span>{row.reservation_no}</span><strong>{row.booker_name || row.booker_kana || "氏名未入力"}<small>{stateLabel[row.state] ?? row.state}</small></strong>
             <span>{row.check_in ?? "未定"} 〜 {row.check_out ?? "未定"}</span>
             <span>{row.room_type || "部屋未定"}<small>大人 {row.adults ?? "—"} / 子 {row.children ?? "—"}</small></span>
             <span class="services">
@@ -126,7 +131,7 @@ export default function Drafts(p: { login: string; expired: () => void }) {
         </nav>
       </div>
       <Show when={draft() || editing()}>
-        <header><h2>{draft() ? `${draft()!.reservation_no} · 下書き` : "新規予約"}</h2>
+        <header><h2>{draft() ? `${draft()!.reservation_no} · ${stateLabel[draft()!.state]}` : "新規予約"}</h2>
           <button onClick={() => {
             if (!editing() || confirm("未保存の入力を破棄して一覧に戻りますか？")) void list(offset());
           }}>一覧へ</button>
@@ -134,8 +139,10 @@ export default function Drafts(p: { login: string; expired: () => void }) {
         <Show when={editing()} fallback={
           <Show when={draft()}>{d => <>
             <Detail draft={d()} />
-            <nav><button onClick={() => open(d(), true)}>編集</button>
+            <StayActions draft={d()} login={p.login} expired={p.expired} updated={next => setDraft(next)} />
+            <nav><Show when={d().state === "draft"}><button onClick={() => open(d(), true)}>編集</button></Show>
               <button onClick={() => void download(d())}>Excel出力（架空様式）</button></nav>
+            <Show when={d().state !== "draft"}><button onClick={() => void list(offset())}>一覧へ戻る</button></Show>
           </>}</Show>
         }>
           <DraftForm initial={draft()} latest={latest()} issues={issues()} save={save} reopen={open} />

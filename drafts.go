@@ -257,8 +257,12 @@ func draftRoutes(mux *http.ServeMux, q *db.Queries) {
 			w.WriteHeader(404)
 			return
 		}
-		row, err := q.GetDraft(r.Context(), id)
-		reply(w, 200, row, err)
+		row, err := q.GetReservation(r.Context(), id)
+		if err != nil {
+			reply(w, 200, nil, err)
+			return
+		}
+		sendReservation(r.Context(), w, 200, q, row)
 	})
 	mux.HandleFunc("GET /api/reservations/{id}/xlsx", exportDraft(q))
 }
@@ -281,6 +285,22 @@ func listDrafts(q *db.Queries) http.HandlerFunc {
 		var digits string
 		if phoneQuery.MatchString(query) {
 			digits = nonDigits.ReplaceAllString(query, "")
+		}
+		if f.Has("state") {
+			var state pgtype.Text
+			if raw := f.Get("state"); raw != "" && raw != "all" {
+				if raw != "draft" && raw != "confirmed" && raw != "staying" && raw != "completed" && raw != "cancelled" {
+					w.WriteHeader(422)
+					return
+				}
+				state = pgtype.Text{String: raw, Valid: true}
+			}
+			rows, err := q.ListReservations(r.Context(), db.ListReservationsParams{
+				State: state, DateFrom: from, DateTo: to, Search: query, Digits: digits,
+				ByDate: f.Get("sort") == "date", PageOffset: int32(offset),
+			})
+			reply(w, 200, rows, err)
+			return
 		}
 		rows, err := q.ListDrafts(r.Context(), db.ListDraftsParams{
 			PageOffset: int32(offset), DateFrom: from, DateTo: to, Search: query,

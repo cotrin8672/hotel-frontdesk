@@ -22,7 +22,7 @@ const groups = [
 ] as const;
 const fields = groups.map(group => group.items).flat();
 type Key = typeof fields[number][0];
-export type Draft = { id: string; reservation_no: string; version: number; missing: string[] } & Record<Key, string | number | null>;
+export type Draft = { id: string; reservation_no: string; version: number; state: string; missing: string[]; stay?: {room_id:number;number:string;room_type:string;starts_on:string;ends_on:string} } & Record<Key, string | number | null>;
 export const choices: Record<string, string> = { UNKNOWN: "未確認", YES: "あり", NO: "なし" };
 const display = (key: Key, value: string) => ["parking","breakfast","dinner"].includes(key) ? choices[value] : value || "未入力";
 

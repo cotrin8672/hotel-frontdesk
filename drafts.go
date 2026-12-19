@@ -1,0 +1,291 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/mail"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/cotrin8672/hotel-frontdesk/internal/db"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"golang.org/x/text/unicode/norm"
+)
+
+var nonDigits = regexp.MustCompile(`[^0-9]`)
+var phoneQuery = regexp.MustCompile(`^[0-9+() -]+$`)
+
+// These checks never confirm a reservation or reserve a room.
+func missingFields(d db.Reservation) []string {
+	missing := []string{}
+	if d.BookerName == "" {
+		missing = append(missing, "予約者名（カナ可）")
+	}
+	if !d.CheckIn.Valid {
+		missing = append(missing, "到着日")
+	}
+	if !d.CheckOut.Valid {
+		missing = append(missing, "出発日")
+	}
+	if !d.Adults.Valid || int64(d.Adults.Int32)+int64(d.Children.Int32) < 1 {
+		missing = append(missing, "大人の人数と合計1名以上")
+	}
+	if d.RoomType == "" {
+		missing = append(missing, "希望部屋タイプ")
+	}
+	if d.Phone == "" && d.Email == "" {
+		missing = append(missing, "連絡先（電話またはメール・運用確認中）")
+	}
+	return missing
+}
+
+func reply(w http.ResponseWriter, status int, value any, err error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		w.WriteHeader(404)
+		return
+	}
+	if err != nil {
+		w.WriteHeader(503)
+		return
+	}
+	if d, ok := value.(db.Reservation); ok {
+		value = struct {
+			db.Reservation
+			Missing []string `json:"missing"`
+		}{d, missingFields(d)}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(value)
+}
+
+func fieldDate(raw string) (pgtype.Date, bool) {
+	if raw == "" {
+		return pgtype.Date{}, true
+	}
+	d, err := time.Parse(time.DateOnly, raw)
+	valid := err == nil && d.Year() > 0
+	return pgtype.Date{Time: d, Valid: valid}, valid
+}
+
+func parseDraft(f url.Values) (db.CreateDraftParams, map[string]string) {
+	problems := map[string]string{}
+	text := func(key string, limit int) string {
+		v := strings.TrimSpace(f.Get(key))
+		if !utf8.ValidString(v) || strings.ContainsRune(v, 0) || utf8.RuneCountInString(v) > limit {
+			problems[key] = "文字数または文字の形式を確認してください"
+		}
+		return v
+	}
+	date := func(key string) pgtype.Date {
+		d, ok := fieldDate(f.Get(key))
+		if !ok {
+			problems[key] = "日付を確認してください"
+		}
+		return d
+	}
+	count := func(key string) pgtype.Int4 {
+		if f.Get(key) == "" {
+			return pgtype.Int4{}
+		}
+		n, err := strconv.ParseInt(f.Get(key), 10, 32)
+		if err != nil || n < 0 {
+			problems[key] = "0以上の整数で入力してください"
+		}
+		return pgtype.Int4{Int32: int32(n), Valid: err == nil}
+	}
+	in, out := date("check_in"), date("check_out")
+	if in.Valid && out.Valid && !out.Time.After(in.Time) {
+		problems["check_out"] = "出発日は到着日より後にしてください"
+	}
+	input := db.CreateDraftParams{
+		BookerName: text("booker_name", 100), BookerKana: text("booker_kana", 100),
+		Phone: text("phone", 100), Email: text("email", 254), Notes: text("notes", 2000),
+		CheckIn: in, CheckOut: out, Adults: count("adults"), Children: count("children"),
+		RoomType: text("room_type", 100), ArrivalTime: text("arrival_time", 5),
+	}
+	validateContact(input, problems)
+	input.Parking, input.ParkingCount = serviceChoice("parking", f.Get("parking"), count("parking_count"), input, problems)
+	input.Breakfast, input.BreakfastCount = serviceChoice("breakfast", f.Get("breakfast"), count("breakfast_count"), input, problems)
+	input.Dinner, input.DinnerCount = serviceChoice("dinner", f.Get("dinner"), count("dinner_count"), input, problems)
+	return input, problems
+}
+
+func validateContact(input db.CreateDraftParams, problems map[string]string) {
+	if input.ArrivalTime != "" {
+		if t, err := time.Parse("15:04", input.ArrivalTime); err != nil || t.Format("15:04") != input.ArrivalTime {
+			problems["arrival_time"] = "到着予定は時:分で入力してください"
+		}
+	}
+	if input.Email != "" {
+		if a, err := mail.ParseAddress(input.Email); err != nil || a.Address != input.Email {
+			problems["email"] = "メールアドレスを確認してください"
+		}
+	}
+	if input.Phone != "" && nonDigits.ReplaceAllString(norm.NFKC.String(input.Phone), "") == "" {
+		problems["phone"] = "電話番号を確認してください"
+	}
+}
+
+func serviceChoice(key, v string, n pgtype.Int4, input db.CreateDraftParams, problems map[string]string) (string, pgtype.Int4) {
+	switch v {
+	case "":
+		v = "UNKNOWN"
+	case "YES", "NO", "UNKNOWN":
+	default:
+		problems[key] = "希望を選択してください"
+	}
+	if n.Valid {
+		switch {
+		case v != "YES" || n.Int32 < 1:
+			problems[key+"_count"] = "「あり」の場合だけ1以上で入力してください"
+		case key != "parking" && input.Adults.Valid && input.Children.Valid &&
+			int64(n.Int32) > int64(input.Adults.Int32)+int64(input.Children.Int32):
+			problems[key+"_count"] = "宿泊人数を超えています"
+		}
+	}
+	return v, n
+}
+
+func draftFields(d db.Reservation) map[string]string {
+	values := map[string]string{
+		"booker_name": d.BookerName, "booker_kana": d.BookerKana, "phone": d.Phone, "email": d.Email, "notes": d.Notes,
+		"room_type": d.RoomType, "arrival_time": d.ArrivalTime, "parking": d.Parking, "breakfast": d.Breakfast, "dinner": d.Dinner,
+	}
+	for k, n := range map[string]pgtype.Int4{"adults": d.Adults, "children": d.Children, "parking_count": d.ParkingCount, "breakfast_count": d.BreakfastCount, "dinner_count": d.DinnerCount} {
+		if n.Valid {
+			values[k] = strconv.Itoa(int(n.Int32))
+		}
+	}
+	for k, date := range map[string]pgtype.Date{"check_in": d.CheckIn, "check_out": d.CheckOut} {
+		if date.Valid {
+			values[k] = date.Time.Format(time.DateOnly)
+		}
+	}
+	return values
+}
+
+var errConflict = errors.New("draft changed")
+
+func saveDraft(ctx context.Context, q *db.Queries, staff db.CurrentStaffRow, fields url.Values, id pgtype.UUID) (db.Reservation, map[string]string, error) {
+	var version int32
+	if id.Valid {
+		v, err := strconv.ParseInt(fields.Get("version"), 10, 32)
+		if err != nil || v < 1 {
+			return db.Reservation{}, map[string]string{"version": "版が必要です"}, nil
+		}
+		current, err := q.GetDraft(ctx, id)
+		if err != nil {
+			return db.Reservation{}, nil, err
+		}
+		version = int32(v)
+		if current.Version != version {
+			return current, nil, errConflict
+		}
+		for k, value := range draftFields(current) {
+			if !fields.Has(k) {
+				fields.Set(k, value)
+			}
+		}
+	}
+	input, problems := parseDraft(fields)
+	if len(problems) != 0 {
+		return db.Reservation{}, problems, nil
+	}
+	input.StaffID = staff.ID
+	if !id.Valid {
+		saved, err := q.CreateDraft(ctx, input)
+		return db.Reservation(saved), nil, err
+	}
+	saved, err := q.UpdateDraft(ctx, db.UpdateDraftParams{
+		ID: id, Version: version, StaffID: staff.ID, BookerName: input.BookerName, BookerKana: input.BookerKana,
+		Phone: input.Phone, Email: input.Email, Notes: input.Notes, CheckIn: input.CheckIn, CheckOut: input.CheckOut,
+		Adults: input.Adults, Children: input.Children, RoomType: input.RoomType, ArrivalTime: input.ArrivalTime,
+		Parking: input.Parking, Breakfast: input.Breakfast, Dinner: input.Dinner,
+		ParkingCount: input.ParkingCount, BreakfastCount: input.BreakfastCount, DinnerCount: input.DinnerCount,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		current, err := q.GetDraft(ctx, id)
+		if err != nil {
+			return db.Reservation{}, nil, err
+		}
+		return current, nil, errConflict
+	}
+	return db.Reservation(saved), nil, err
+}
+
+func draftRoutes(mux *http.ServeMux, q *db.Queries) {
+	save := func(w http.ResponseWriter, r *http.Request) {
+		var id pgtype.UUID
+		status := 201
+		if r.Method == "PATCH" {
+			if id.Scan(r.PathValue("id")) != nil {
+				w.WriteHeader(404)
+				return
+			}
+			status = 200
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 32768)
+		if r.ParseForm() != nil || len(r.PostForm) == 0 {
+			w.WriteHeader(400)
+			return
+		}
+		saved, problems, err := saveDraft(r.Context(), q, r.Context().Value(staffKey{}).(db.CurrentStaffRow), r.PostForm, id)
+		if errors.Is(err, errConflict) {
+			reply(w, 409, saved, nil)
+			return
+		}
+		if len(problems) > 0 {
+			reply(w, 422, problems, nil)
+			return
+		}
+		reply(w, status, saved, err)
+	}
+	mux.HandleFunc("POST /api/reservations", save)
+	mux.HandleFunc("PATCH /api/reservations/{id}", save)
+	mux.HandleFunc("GET /api/reservations", listDrafts(q))
+	mux.HandleFunc("GET /api/reservations/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var id pgtype.UUID
+		if id.Scan(r.PathValue("id")) != nil {
+			w.WriteHeader(404)
+			return
+		}
+		row, err := q.GetDraft(r.Context(), id)
+		reply(w, 200, row, err)
+	})
+	mux.HandleFunc("GET /api/reservations/{id}/xlsx", exportDraft(q))
+}
+
+func listDrafts(q *db.Queries) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		f := r.URL.Query()
+		offset, err := strconv.ParseInt(f.Get("offset"), 10, 32)
+		if f.Has("offset") && (err != nil || offset < 0) {
+			w.WriteHeader(400)
+			return
+		}
+		from, okFrom := fieldDate(f.Get("from"))
+		to, okTo := fieldDate(f.Get("to"))
+		if !okFrom || !okTo || (from.Valid && to.Valid && from.Time.After(to.Time)) {
+			reply(w, 422, map[string]string{"from": "到着日の範囲を確認してください"}, nil)
+			return
+		}
+		query := strings.TrimSpace(norm.NFKC.String(f.Get("q")))
+		var digits string
+		if phoneQuery.MatchString(query) {
+			digits = nonDigits.ReplaceAllString(query, "")
+		}
+		rows, err := q.ListDrafts(r.Context(), db.ListDraftsParams{
+			PageOffset: int32(offset), DateFrom: from, DateTo: to, Search: query,
+			Digits: digits, ByDate: f.Get("sort") == "date",
+		})
+		reply(w, 200, rows, err)
+	}
+}

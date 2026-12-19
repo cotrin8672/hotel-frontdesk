@@ -1,0 +1,146 @@
+import { createSignal, For, onMount, Show } from "solid-js";
+import { choices, Detail, DraftForm, type Draft } from "./DraftForm";
+
+type Row = Pick<Draft, "id" | "reservation_no" | "booker_name" | "booker_kana" | "check_in" | "check_out" | "adults" | "children" | "room_type">
+  & { total: number; parking: string; breakfast: string; dinner: string; updated_at: string };
+const today = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date());
+
+export default function Drafts(p: { login: string; expired: () => void }) {
+  const [rows, setRows] = createSignal<Row[]>([]);
+  const [draft, setDraft] = createSignal<Draft>();
+  const [editing, setEditing] = createSignal(false);
+  const [latest, setLatest] = createSignal<Draft>();
+  const [offset, setOffset] = createSignal(0);
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const [issues, setIssues] = createSignal<Record<string,string>>({});
+  let filters = new URLSearchParams();
+  const total = () => rows()[0]?.total ?? 0;
+  function open(d?: Draft, edit = false) {
+    setDraft(d);
+    setEditing(edit);
+    setLatest(undefined);
+    setIssues({});
+    setError("");
+  }
+
+  async function request(path: string, method: string, accept: (res: Response) => Promise<void>, body?: URLSearchParams) {
+    if (busy()) return;
+    setBusy(true);
+    setError("");
+    setIssues({});
+    try {
+      const res = await fetch(`/api/reservations${path}`, {
+        method, body, headers: { "X-Staff-ID": p.login }, signal: AbortSignal.timeout(10000),
+      });
+      if (res.status === 401) return p.expired();
+      if (res.status === 422) {
+        const problems = await res.json();
+        setIssues(problems);
+        setError(problems.from ?? problems.version ?? "入力内容を確認してください");
+      } else if (res.status === 409) {
+        if (method === "PATCH") {
+          setLatest(await res.json());
+          setError("保存内容が更新されました。最新版を確認してください。");
+        } else {
+          open(await res.json());
+          setError("最新版に更新しました。内容を確認してから再度Excelを出力してください。");
+        }
+      } else if (!res.ok) throw new Error();
+      else await accept(res);
+    } catch {
+      setError(body ? "保存結果が不明です。再送せず、一覧の「すべて」で保存内容を確認してください。" :
+        path.includes("/xlsx") ? "Excelを出力できません。様式と接続を確認してください。" : "読み込めませんでした。再度お試しください。");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const list = (page = 0) => request(`?${filters}&offset=${page}`, "GET", async res => {
+    setRows(await res.json());
+    setOffset(page);
+    open();
+  });
+  const save = (body: URLSearchParams) => {
+    const d = draft();
+    void request(d ? `/${d.id}` : "", d ? "PATCH" : "POST", async res => open(await res.json()), body);
+  };
+  const download = (d: Draft) => request(`/${d.id}/xlsx?version=${d.version}`, "GET", async res => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(await res.blob());
+    a.download = `${d.reservation_no}.xlsx`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  onMount(() => void list());
+  return (
+    <fieldset disabled={busy()} aria-busy={busy()}>
+      <Show when={error()}><p role="alert">{error()}</p></Show>
+      <Show when={busy()}><span class="loading" role="status">処理中…</span></Show>
+      <div hidden={!!draft() || editing()}>
+        <header><h2>予約下書き <small>{total()}件</small></h2><button onClick={() => open(undefined, true)}>＋ 新規予約</button></header>
+        <form class="filters" onSubmit={e => {
+          e.preventDefault();
+          const f = new FormData(e.currentTarget);
+          filters = new URLSearchParams();
+          f.forEach((v,k) => filters.set(k, String(v)));
+          if (filters.get("from")) filters.set("sort", "date");
+          setRows([]);
+          setOffset(0);
+          void list();
+        }}>
+          <label>予約番号・氏名・カナ・電話<input name="q" type="search" autocomplete="off" /></label>
+          <label>到着日から<input name="from" type="date" /></label>
+          <label>到着日まで<input name="to" type="date" /></label>
+          <button>検索</button>
+          <For each={["本日到着", "今後の予約", "すべて"]}>{(label,i) =>
+            <button type="button" onClick={e => {
+              const form = e.currentTarget.form!;
+              if (i() === 2) form.reset();
+              const date = i() === 2 ? "" : today();
+              form.querySelector<HTMLInputElement>('[name="from"]')!.value = date;
+              form.querySelector<HTMLInputElement>('[name="to"]')!.value = i() === 0 ? date : "";
+              form.requestSubmit();
+            }}>{label}</button>}
+          </For>
+        </form>
+        <Show when={!busy() && !error() && !rows().length}><p>該当する下書きはありません。</p></Show>
+        <Show when={rows().length > 0}><div class="columns row-labels">
+          <span>予約番号</span><span>予約者</span><span>到着 〜 出発</span><span>部屋・人数</span><span>駐車 / 朝食 / 夕食</span><span>最終更新</span>
+        </div></Show>
+        <For each={rows()}>{row =>
+          <button class="columns row" onClick={() => void request(`/${row.id}`, "GET", async res => open(await res.json()))}>
+            <span>{row.reservation_no}</span><strong>{row.booker_name || row.booker_kana || "氏名未入力"}</strong>
+            <span>{row.check_in ?? "未定"} 〜 {row.check_out ?? "未定"}</span>
+            <span>{row.room_type || "部屋未定"}<small>大人 {row.adults ?? "—"} / 子 {row.children ?? "—"}</small></span>
+            <span class="services">
+              <For each={[row.parking, row.breakfast, row.dinner]}>{(value, i) =>
+                <span data-value={value}>{["駐","朝","夕"][i()]} {choices[value]}</span>}
+              </For>
+            </span>
+            <time datetime={row.updated_at}>{new Date(row.updated_at).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}</time>
+          </button>}
+        </For>
+        <nav>
+          <Show when={offset() > 0}><button onClick={() => void list(offset()-50)}>前の50件</button></Show>
+          <Show when={offset()+50 < total()}><button onClick={() => void list(offset()+50)}>次の50件</button></Show>
+        </nav>
+      </div>
+      <Show when={draft() || editing()}>
+        <header><h2>{draft() ? `${draft()!.reservation_no} · 下書き` : "新規予約"}</h2>
+          <button onClick={() => {
+            if (!editing() || confirm("未保存の入力を破棄して一覧に戻りますか？")) void list(offset());
+          }}>一覧へ</button>
+        </header>
+        <Show when={editing()} fallback={
+          <Show when={draft()}>{d => <>
+            <Detail draft={d()} />
+            <nav><button onClick={() => open(d(), true)}>編集</button>
+              <button onClick={() => void download(d())}>Excel出力（架空様式）</button></nav>
+          </>}</Show>
+        }>
+          <DraftForm initial={draft()} latest={latest()} issues={issues()} save={save} reopen={open} />
+        </Show>
+      </Show>
+    </fieldset>
+  );
+}

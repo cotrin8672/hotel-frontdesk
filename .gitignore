@@ -6,6 +6,7 @@
 /fixtures/private/
 /bin/
 node_modules/
+*.tsbuildinfo
 dist/
 .wrangler/
 .playwright-cli/

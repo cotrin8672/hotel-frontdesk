@@ -9,19 +9,20 @@ import (
 	"os"
 	"time"
 
+	"github.com/alexedwards/scs/pgxstore"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 //go:embed web/app/dist
 var assets embed.FS
 
-func handler(ping func(context.Context) error) http.Handler {
+func handler(ping func(context.Context) error) *http.ServeMux {
 	ui, err := fs.Sub(assets, "web/app/dist")
 	if err != nil {
 		panic(err)
 	}
 	mux := http.NewServeMux()
-	mux.Handle("GET /", http.FileServerFS(ui))
+	mux.Handle("/", http.FileServerFS(ui))
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
@@ -45,9 +46,17 @@ func main() {
 		log.Fatal("invalid database configuration")
 	}
 	defer db.Close()
+	if len(os.Args) > 1 {
+		if len(os.Args) != 4 || os.Args[1] != "admin" || os.Args[2] != "create" {
+			log.Fatal("usage: hotel-frontdesk admin create LOGIN_ID")
+		}
+		createAdmin(db, os.Args[3])
+		return
+	}
 	server := http.Server{
 		Addr:              "127.0.0.1:8443",
-		Handler:           handler(db.Ping),
+		Handler:           routes(db, pgxstore.New(db)),
+		ReadTimeout:       10 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       time.Minute,
 	}

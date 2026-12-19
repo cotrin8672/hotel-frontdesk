@@ -1,0 +1,45 @@
+[tools]
+go = "1.27.1"
+node = "22.23.4"
+pnpm = "10.34.5"
+sqlc = "1.31.1"
+"aqua:pressly/goose" = "3.30.2"
+
+[tasks.check]
+description = "Check application, mock and development Compose"
+depends = ["check:app"]
+run = "docker compose config --quiet"
+
+[tasks."check:app"]
+depends = ["app:build"]
+run = ["pnpm --dir web test", "go vet ./...", "go test -v ./...", "sqlc version", "goose -version"]
+
+[tasks."app:build"]
+depends = ["web:build"]
+run = ["pnpm --dir web exec vite build app --config vite.config.ts", "go build -o bin/ ."]
+
+[tasks."check:db"]
+description = "Verify application against a running development database"
+env.TEST_DATABASE_URL = "postgres://frontdesk:frontdesk@127.0.0.1:5432/frontdesk?sslmode=disable"
+run = "go test -v -count=1 -run TestPostgres ."
+
+[tasks."web:dev"]
+description = "Run the web mockup dev server"
+run = "pnpm --dir web install --frozen-lockfile && pnpm --dir web dev"
+
+[tasks."web:build"]
+description = "Type-check and build the web mockup into web/dist"
+run = "pnpm --dir web install --frozen-lockfile && pnpm --dir web build"
+
+[tasks."mock:deploy"]
+description = "Publish web/dist to Cloudflare Pages (public URL, fictional data only)"
+depends = ["web:build"]
+run = "pnpm --dir web exec wrangler pages deploy dist --project-name hotel-frontdesk-mock --branch main --commit-dirty=true"
+
+[tasks."db:up"]
+description = "Start the local development database and wait for readiness"
+run = "docker compose up --detach --wait --wait-timeout 90 db"
+
+[tasks."db:down"]
+description = "Stop the local development database without deleting its data"
+run = "docker compose down"

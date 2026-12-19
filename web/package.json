@@ -1,0 +1,22 @@
+{
+  "name": "hotel-frontdesk-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "test": "node --test src/availability.test.ts src/data.test.ts src/extract.test.ts",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "solid-js": "1.9.21"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "tailwindcss": "4.3.5",
+    "typescript": "5.9.3",
+    "vite": "8.4.4",
+    "vite-plugin-solid": "2.11.17",
+    "wrangler": "4.174.0"
+  }
+}

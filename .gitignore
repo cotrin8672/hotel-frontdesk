@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+/secrets/
+/data/
+/fixtures/private/
+/bin/
+node_modules/
+dist/
+.wrangler/
+.playwright-cli/

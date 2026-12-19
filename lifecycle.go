@@ -158,6 +158,13 @@ func checkinReservation(ctx context.Context, q *db.Queries, cur db.Reservation) 
 	if cur.State != "confirmed" || todayJST().Time.Before(cur.CheckIn.Time) {
 		return db.Reservation{}, errInvalidState
 	}
+	guests, err := q.ListGuests(ctx, cur.ID)
+	if err != nil {
+		return db.Reservation{}, err
+	}
+	if len(guests) == 0 {
+		return db.Reservation{}, errInvalidState
+	}
 	if _, err := q.ActiveStay(ctx, cur.ID); err != nil {
 		return db.Reservation{}, err
 	}
@@ -217,10 +224,16 @@ type reservationResponse struct {
 	db.Reservation
 	Missing []string              `json:"missing"`
 	Stay    *db.FindActiveStayRow `json:"stay,omitempty"`
+	Guests  []db.ListGuestsRow    `json:"guests"`
 }
 
 func sendReservation(ctx context.Context, w http.ResponseWriter, status int, q *db.Queries, d db.Reservation) {
-	view := reservationResponse{Reservation: d, Missing: missingFields(d)}
+	guests, err := q.ListGuests(ctx, d.ID)
+	if err != nil {
+		w.WriteHeader(503)
+		return
+	}
+	view := reservationResponse{Reservation: d, Missing: missingFields(d), Guests: guests}
 	if stay, err := q.FindActiveStay(ctx, d.ID); err == nil {
 		view.Stay = &stay
 	}

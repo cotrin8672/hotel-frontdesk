@@ -77,3 +77,12 @@ AND (sqlc.arg(search)::text = '' OR reservation_no = sqlc.arg(search)
 ORDER BY CASE WHEN sqlc.arg(by_date)::boolean THEN check_in END ASC,
          CASE WHEN NOT sqlc.arg(by_date) THEN created_at END DESC, reservation_no
 LIMIT 50 OFFSET sqlc.arg(page_offset);
+
+-- name: ListGuests :many
+SELECT id, name, kana FROM reservation_guests WHERE reservation_id = $1 ORDER BY id;
+
+-- name: DeleteGuests :exec
+DELETE FROM reservation_guests WHERE reservation_id = $1;
+
+-- name: AddGuest :exec
+INSERT INTO reservation_guests (reservation_id, name, kana) VALUES ($1, $2, $3);

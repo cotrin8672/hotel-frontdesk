@@ -22,7 +22,7 @@ const groups = [
 ] as const;
 const fields = groups.map(group => group.items).flat();
 type Key = typeof fields[number][0];
-export type Draft = { id: string; reservation_no: string; version: number; state: string; missing: string[]; stay?: {room_id:number;number:string;room_type:string;starts_on:string;ends_on:string} } & Record<Key, string | number | null>;
+export type Draft = { id: string; reservation_no: string; version: number; state: string; missing: string[]; stay?: {room_id:number;number:string;room_type:string;starts_on:string;ends_on:string}; guests?: {id:number;name:string;kana:string}[] } & Record<Key, string | number | null>;
 export const choices: Record<string, string> = { UNKNOWN: "未確認", YES: "あり", NO: "なし" };
 const display = (key: Key, value: string) => ["parking","breakfast","dinner"].includes(key) ? choices[value] : value || "未入力";
 
@@ -104,7 +104,7 @@ export function DraftForm(p: {
     </article>}</For>
     </div>
     <footer>下書きでは客室を確保しません。離席前に保存してください（15分で自動ログアウト）。
-      <button disabled={!!p.latest && reviewed() !== p.latest.version}>{p.initial ? "変更を保存" : "下書き保存"}</button>
+      <button class="btn-primary" disabled={!!p.latest && reviewed() !== p.latest.version}>{p.initial ? "変更を保存" : "下書き保存"}</button>
     </footer>
   </form>;
 }

@@ -1,6 +1,7 @@
-import { createSignal, For, onMount, Show } from "solid-js";
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { choices, Detail, DraftForm, type Draft } from "./DraftForm";
 import StayActions, { stateLabel } from "./StayActions";
+import Guests from "./Guests";
 
 type Row = Pick<Draft, "id" | "reservation_no" | "booker_name" | "booker_kana" | "check_in" | "check_out" | "adults" | "children" | "room_type">
   & { total: number; state: string; version: number; parking: string; breakfast: string; dinner: string; updated_at: string };
@@ -72,7 +73,13 @@ export default function Drafts(p: { login: string; expired: () => void }) {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
-  onMount(() => void list());
+  const startNew = () => {
+    if (busy() || editing() && !confirm("未保存の入力を破棄して新規予約を作成しますか？")) return;
+    open(undefined, false);
+    queueMicrotask(() => open(undefined, true));
+  };
+  onMount(() => { void list(); window.addEventListener("frontdesk:new", startNew); });
+  onCleanup(() => window.removeEventListener("frontdesk:new", startNew));
   return (
     <fieldset disabled={busy()} aria-busy={busy()}>
       <Show when={error()}><p role="alert">{error()}</p></Show>
@@ -140,7 +147,8 @@ export default function Drafts(p: { login: string; expired: () => void }) {
           <Show when={draft()}>{d => <>
             <Detail draft={d()} />
             <StayActions draft={d()} login={p.login} expired={p.expired} updated={next => setDraft(next)} />
-            <nav><Show when={d().state === "draft"}><button onClick={() => open(d(), true)}>編集</button></Show>
+            <Guests draft={d()} login={p.login} expired={p.expired} updated={next => setDraft(next)} />
+            <nav class="mt-3"><Show when={d().state === "draft"}><button onClick={() => open(d(), true)}>編集</button></Show>
               <button onClick={() => void download(d())}>Excel出力（架空様式）</button></nav>
             <Show when={d().state !== "draft"}><button onClick={() => void list(offset())}>一覧へ戻る</button></Show>
           </>}</Show>

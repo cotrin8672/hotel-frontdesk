@@ -120,7 +120,7 @@ func exportDraft(q *db.Queries) http.HandlerFunc {
 			return
 		}
 		if strconv.Itoa(int(d.Version)) != r.URL.Query().Get("version") {
-			reply(w, 409, d, nil)
+			sendReservation(r.Context(), w, 409, q, d)
 			return
 		}
 		file, err := reservationExcel(template.Bytes(), d)

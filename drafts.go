@@ -55,12 +55,6 @@ func reply(w http.ResponseWriter, status int, value any, err error) {
 		w.WriteHeader(503)
 		return
 	}
-	if d, ok := value.(db.Reservation); ok {
-		value = struct {
-			db.Reservation
-			Missing []string `json:"missing"`
-		}{d, missingFields(d)}
-	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(value)
@@ -239,14 +233,18 @@ func draftRoutes(mux *http.ServeMux, q *db.Queries) {
 		}
 		saved, problems, err := saveDraft(r.Context(), q, r.Context().Value(staffKey{}).(db.CurrentStaffRow), r.PostForm, id)
 		if errors.Is(err, errConflict) {
-			reply(w, 409, saved, nil)
+			sendReservation(r.Context(), w, 409, q, saved)
 			return
 		}
 		if len(problems) > 0 {
 			reply(w, 422, problems, nil)
 			return
 		}
-		reply(w, status, saved, err)
+		if err != nil {
+			reply(w, status, nil, err)
+			return
+		}
+		sendReservation(r.Context(), w, status, q, saved)
 	}
 	mux.HandleFunc("POST /api/reservations", save)
 	mux.HandleFunc("PATCH /api/reservations/{id}", save)

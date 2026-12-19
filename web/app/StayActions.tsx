@@ -98,7 +98,7 @@ export default function StayActions(p: { draft: Draft; login: string; updated: (
       });
       if (res.status === 401) return p.expired();
       if (res.status === 409) { p.updated(await res.json()); return setMessage("状態が変わりました。最新の内容を確認してください。"); }
-      if (res.status === 422) return setMessage("この状態・日付ではチェックインまたはチェックアウトできません。到着日を確認してください。");
+      if (res.status === 422) return setMessage("チェックイン・チェックアウトできません。到着日と宿泊者名の登録を確認してください。");
       if (!res.ok) throw new Error();
       p.updated(await res.json());
     } catch {
@@ -111,10 +111,10 @@ export default function StayActions(p: { draft: Draft; login: string; updated: (
     <Show when={d().state === "draft" || d().state === "confirmed"}>
       <nav aria-label="予約の操作">
         <Show when={d().state === "draft"}>
-          <button disabled={d().missing.length > 0} title={d().missing.length ? "不足項目を入力してから確定します" : ""} onClick={() => show("confirm")}>予約を確定</button>
+          <button class="btn-primary" disabled={d().missing.length > 0} title={d().missing.length ? "不足項目を入力してから確定します" : ""} onClick={() => show("confirm")}>予約を確定</button>
         </Show>
         <Show when={d().state === "confirmed"}>
-          <button disabled={today() < String(d().check_in)} title={today() < String(d().check_in) ? "到着日以降にチェックインできます" : ""} onClick={() => void direct("checkin")}>チェックイン</button>
+          <button class="btn-primary" disabled={today() < String(d().check_in) || !(d().guests ?? []).length} title={today() < String(d().check_in) ? "到着日以降にチェックインできます" : !(d().guests ?? []).length ? "宿泊者名を登録してからチェックインします" : ""} onClick={() => void direct("checkin")}>チェックイン</button>
         </Show>
         <Show when={d().stay}>
           <button onClick={() => show("move")}>部屋移動</button>
@@ -126,7 +126,7 @@ export default function StayActions(p: { draft: Draft; login: string; updated: (
       {stay => <p class="stay-info">割当客室：<strong>{stay().number}</strong>（{stay().room_type}）{stay().starts_on} 〜 {stay().ends_on}</p>}
     </Show>
     <Show when={d().state === "staying"}>
-      <nav><button onClick={() => void direct("checkout")}>チェックアウト</button></nav>
+      <nav><button class="btn-primary" onClick={() => void direct("checkout")}>チェックアウト</button></nav>
     </Show>
     <Show when={message()}><p role="alert">{message()}</p></Show>
     <dialog ref={dialog} aria-label="予約の操作" onCancel={e => { if (busy()) e.preventDefault(); }}>
@@ -157,7 +157,7 @@ export default function StayActions(p: { draft: Draft; login: string; updated: (
         </Show>
         <Show when={message()}><p role="alert">{message()}</p></Show>
         <footer>
-          <button type="button" onClick={() => void act()} disabled={(mode() !== "cancel" && !roomId()) || (mode() === "cancel" && !reason().trim())}>
+          <button type="button" class="btn-primary" onClick={() => void act()} disabled={(mode() !== "cancel" && !roomId()) || (mode() === "cancel" && !reason().trim())}>
             {mode() === "confirm" ? "確定して部屋を割り当てる" : mode() === "move" ? "移動する" : "取消する"}
           </button>
         </footer>

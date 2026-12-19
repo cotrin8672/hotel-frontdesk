@@ -134,7 +134,7 @@ export default function Rooms(p: { login: string; admin: boolean; expired(): voi
               <label>利用開始日<input name="available_from" type="date" /></label>
               <label>利用終了日（当日を含まない）<input name="available_until" type="date" /></label>
               <label class="wide">設備<input name="equipment" maxlength={500} /></label>
-              <button>登録する</button>
+              <button class="btn-primary">登録する</button>
             </div>
           }>{({room,day,block}) => <>
             <p>{room.room_type} · 定員{room.capacity}名 {room.area ? `· ${room.area}㎡` : ""}</p>

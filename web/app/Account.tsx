@@ -63,14 +63,14 @@ export default function Account(p: { login: string; staff: boolean; expired(): v
           <label>現在のパスワード<input type="password" autocomplete="current-password" required name="current_password" /></label>
           <label>新しいパスワード（15文字以上）<input type="password" autocomplete="new-password" required minlength={15} name="new_password" /></label>
           <label>確認入力<input type="password" autocomplete="new-password" required name="confirm" /></label>
-          <button>変更してログアウト</button>
+          <button class="btn-primary">変更してログアウト</button>
         </form>
       }>
         <h2>スタッフ管理</h2>
         <form method="post" onSubmit={submit} class="grid">
           <label>スタッフID<input name="login_id" pattern="[a-zA-Z0-9_.\-]{1,64}" required autocomplete="off" /></label>
           <label>権限<select name="role"><option value="staff">受付</option><option value="admin">管理者</option></select></label>
-          <button>スタッフを追加</button>
+          <button class="btn-primary">スタッフを追加</button>
         </form>
         <Show when={temporary()}><p role="status">{temporary()}<button onClick={() => setTemporary("")}>閉じる（再表示できません）</button></p></Show>
         <For each={rows()}>{row => {

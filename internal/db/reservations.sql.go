@@ -11,6 +11,21 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const addGuest = `-- name: AddGuest :exec
+INSERT INTO reservation_guests (reservation_id, name, kana) VALUES ($1, $2, $3)
+`
+
+type AddGuestParams struct {
+	ReservationID pgtype.UUID `json:"reservation_id"`
+	Name          string      `json:"name"`
+	Kana          string      `json:"kana"`
+}
+
+func (q *Queries) AddGuest(ctx context.Context, arg AddGuestParams) error {
+	_, err := q.db.Exec(ctx, addGuest, arg.ReservationID, arg.Name, arg.Kana)
+	return err
+}
+
 const createDraft = `-- name: CreateDraft :one
 WITH saved AS (
     INSERT INTO reservations (booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes,
@@ -126,6 +141,15 @@ func (q *Queries) CreateDraft(ctx context.Context, arg CreateDraftParams) (Creat
 		&i.ActualCheckOut,
 	)
 	return i, err
+}
+
+const deleteGuests = `-- name: DeleteGuests :exec
+DELETE FROM reservation_guests WHERE reservation_id = $1
+`
+
+func (q *Queries) DeleteGuests(ctx context.Context, reservationID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteGuests, reservationID)
+	return err
 }
 
 const getDraft = `-- name: GetDraft :one
@@ -317,6 +341,36 @@ func (q *Queries) ListDrafts(ctx context.Context, arg ListDraftsParams) ([]ListD
 			&i.State,
 			&i.Total,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGuests = `-- name: ListGuests :many
+SELECT id, name, kana FROM reservation_guests WHERE reservation_id = $1 ORDER BY id
+`
+
+type ListGuestsRow struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Kana string `json:"kana"`
+}
+
+func (q *Queries) ListGuests(ctx context.Context, reservationID pgtype.UUID) ([]ListGuestsRow, error) {
+	rows, err := q.db.Query(ctx, listGuests, reservationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListGuestsRow{}
+	for rows.Next() {
+		var i ListGuestsRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.Kana); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

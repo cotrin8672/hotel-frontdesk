@@ -116,8 +116,18 @@ func checkConcurrentEdit(t *testing.T, pool *pgxpool.Pool, client *http.Client, 
 }
 
 func TestMissingFields(t *testing.T) {
-	if len(missingFields(db.Reservation{})) != 6 {
+	if len(missingFields(db.Reservation{}, nil)) != 6 {
 		t.Fatal("incomplete draft must flag fields without blocking save")
+	}
+	rooms := []db.ListReservationRoomsRow{{RoomType: "和室"}, {RoomType: ""}}
+	count := 0
+	for _, field := range missingFields(db.Reservation{}, rooms) {
+		if field == "希望部屋タイプ" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("one empty room type must be flagged once, got %d", count)
 	}
 }
 
@@ -127,7 +137,7 @@ func TestTemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := bytes.Clone(template.Bytes())
-	if _, err := reservationExcel(template.Bytes(), db.Reservation{}); err != nil || !bytes.Equal(original, template.Bytes()) {
+	if _, err := reservationExcel(template.Bytes(), db.Reservation{}, nil); err != nil || !bytes.Equal(original, template.Bytes()) {
 		t.Fatal("template altered or generation failed", err)
 	}
 	f, err := excelize.OpenReader(bytes.NewReader(original))
@@ -142,7 +152,7 @@ func TestTemplate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reservationExcel(broken.Bytes(), db.Reservation{}); err == nil {
+	if _, err := reservationExcel(broken.Bytes(), db.Reservation{}, nil); err == nil {
 		t.Fatal("missing notes cell accepted")
 	}
 }

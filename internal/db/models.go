@@ -24,7 +24,6 @@ type Reservation struct {
 	Children       pgtype.Int4        `json:"children"`
 	Notes          string             `json:"notes"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	RoomType       string             `json:"room_type"`
 	ArrivalTime    string             `json:"arrival_time"`
 	Parking        string             `json:"parking"`
 	Breakfast      string             `json:"breakfast"`

@@ -16,6 +16,7 @@ import (
 	"github.com/cotrin8672/hotel-frontdesk/internal/db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -23,7 +24,7 @@ var nonDigits = regexp.MustCompile(`[^0-9]`)
 var phoneQuery = regexp.MustCompile(`^[0-9+() -]+$`)
 
 // These checks never confirm a reservation or reserve a room.
-func missingFields(d db.Reservation) []string {
+func missingFields(d db.Reservation, rooms []db.ListReservationRoomsRow) []string {
 	missing := []string{}
 	if d.BookerName == "" {
 		missing = append(missing, "予約者名（カナ可）")
@@ -37,7 +38,13 @@ func missingFields(d db.Reservation) []string {
 	if !d.Adults.Valid || int64(d.Adults.Int32)+int64(d.Children.Int32) < 1 {
 		missing = append(missing, "大人の人数と合計1名以上")
 	}
-	if d.RoomType == "" {
+	roomTypeMissing := len(rooms) == 0
+	for _, room := range rooms {
+		if room.RoomType == "" {
+			roomTypeMissing = true
+		}
+	}
+	if roomTypeMissing {
 		missing = append(missing, "希望部屋タイプ")
 	}
 	if d.Phone == "" && d.Email == "" {
@@ -103,7 +110,7 @@ func parseDraft(f url.Values) (db.CreateDraftParams, map[string]string) {
 		BookerName: text("booker_name", 100), BookerKana: text("booker_kana", 100),
 		Phone: text("phone", 100), Email: text("email", 254), Notes: text("notes", 2000),
 		CheckIn: in, CheckOut: out, Adults: count("adults"), Children: count("children"),
-		RoomType: text("room_type", 100), ArrivalTime: text("arrival_time", 5),
+		ArrivalTime: text("arrival_time", 5),
 	}
 	validateContact(input, problems)
 	input.Parking, input.ParkingCount = serviceChoice("parking", f.Get("parking"), count("parking_count"), input, problems)
@@ -151,7 +158,7 @@ func serviceChoice(key, v string, n pgtype.Int4, input db.CreateDraftParams, pro
 func draftFields(d db.Reservation) map[string]string {
 	values := map[string]string{
 		"booker_name": d.BookerName, "booker_kana": d.BookerKana, "phone": d.Phone, "email": d.Email, "notes": d.Notes,
-		"room_type": d.RoomType, "arrival_time": d.ArrivalTime, "parking": d.Parking, "breakfast": d.Breakfast, "dinner": d.Dinner,
+		"arrival_time": d.ArrivalTime, "parking": d.Parking, "breakfast": d.Breakfast, "dinner": d.Dinner,
 	}
 	for k, n := range map[string]pgtype.Int4{"adults": d.Adults, "children": d.Children, "parking_count": d.ParkingCount, "breakfast_count": d.BreakfastCount, "dinner_count": d.DinnerCount} {
 		if n.Valid {
@@ -168,54 +175,227 @@ func draftFields(d db.Reservation) map[string]string {
 
 var errConflict = errors.New("draft changed")
 
-func saveDraft(ctx context.Context, q *db.Queries, staff db.CurrentStaffRow, fields url.Values, id pgtype.UUID) (db.Reservation, map[string]string, error) {
+type roomInput struct {
+	ID       int64  `json:"id"`
+	RoomType string `json:"room_type"`
+}
+
+func parseRooms(raw string) ([]roomInput, bool) {
+	// json.Unmarshal replaces invalid UTF-8 with U+FFFD, so reject it on the raw input.
+	if !utf8.ValidString(raw) {
+		return nil, false
+	}
+	var rooms []roomInput
+	if err := json.Unmarshal([]byte(raw), &rooms); err != nil {
+		return nil, false
+	}
+	if len(rooms) < 1 || len(rooms) > 30 {
+		return nil, false
+	}
+	seen := map[int64]bool{}
+	for i := range rooms {
+		rooms[i].RoomType = strings.TrimSpace(rooms[i].RoomType)
+		if rooms[i].ID < 0 || strings.ContainsRune(rooms[i].RoomType, 0) || utf8.RuneCountInString(rooms[i].RoomType) > 100 {
+			return nil, false
+		}
+		if rooms[i].ID != 0 {
+			if seen[rooms[i].ID] {
+				return nil, false
+			}
+			seen[rooms[i].ID] = true
+		}
+	}
+	return rooms, true
+}
+
+const roomsParseProblem = "部屋は1〜30室、部屋タイプは100文字以内で入力してください"
+
+func roomsProblem(before reservationView, rooms []roomInput) string {
+	existing := map[int64]bool{}
+	for _, room := range before.Rooms {
+		existing[room.ID] = true
+	}
+	keep := map[int64]bool{}
+	for _, room := range rooms {
+		if room.ID == 0 {
+			continue
+		}
+		if !existing[room.ID] {
+			return "部屋の構成が変わっています。最新版を確認してください"
+		}
+		keep[room.ID] = true
+	}
+	counts := guestCounts(before.Guests)
+	for _, room := range before.Rooms {
+		if !keep[room.ID] && counts[room.ID] > 0 {
+			return "宿泊者が登録されている部屋は削除できません。先に宿泊者名を消してください"
+		}
+	}
+	return ""
+}
+
+func saveRooms(ctx context.Context, q *db.Queries, id pgtype.UUID, before []db.ListReservationRoomsRow, rooms []roomInput) error {
+	keep := map[int64]bool{}
+	for _, room := range rooms {
+		if room.ID != 0 {
+			keep[room.ID] = true
+		}
+	}
+	for _, room := range before {
+		if !keep[room.ID] {
+			if _, err := q.DeleteReservationRoom(ctx, db.DeleteReservationRoomParams{ID: room.ID, ReservationID: id}); err != nil {
+				return err
+			}
+		}
+	}
+	for _, room := range rooms {
+		if room.ID == 0 {
+			if err := q.AddReservationRoom(ctx, db.AddReservationRoomParams{ReservationID: id, RoomType: room.RoomType}); err != nil {
+				return err
+			}
+		} else {
+			if _, err := q.SetReservationRoomType(ctx, db.SetReservationRoomTypeParams{RoomType: room.RoomType, ID: room.ID, ReservationID: id}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func createDraft(ctx context.Context, q *db.Queries, staff db.CurrentStaffRow, fields url.Values) (db.Reservation, map[string]string, error) {
+	input, problems := parseDraft(fields)
+	var rooms []roomInput
+	if fields.Has("rooms") {
+		parsed, ok := parseRooms(fields.Get("rooms"))
+		if !ok {
+			problems["rooms"] = roomsParseProblem
+		} else {
+			rooms = parsed
+			if msg := roomsProblem(reservationView{}, rooms); msg != "" {
+				problems["rooms"] = msg
+			}
+		}
+	} else {
+		rooms = []roomInput{{}}
+	}
+	if len(problems) != 0 {
+		return db.Reservation{}, problems, nil
+	}
+	created, err := q.CreateDraft(ctx, input)
+	if err != nil {
+		return db.Reservation{}, nil, err
+	}
+	if err := saveRooms(ctx, q, created.ID, nil, rooms); err != nil {
+		return db.Reservation{}, nil, err
+	}
+	view, err := loadView(ctx, q, created)
+	if err != nil {
+		return db.Reservation{}, nil, err
+	}
+	if err := recordHistory(ctx, q, staff.ID, "下書き作成", nil, view); err != nil {
+		return db.Reservation{}, nil, err
+	}
+	return created, nil, nil
+}
+
+func updateDraft(ctx context.Context, q *db.Queries, staff db.CurrentStaffRow, fields url.Values, id pgtype.UUID, version int32) (db.Reservation, map[string]string, error) {
+	current, err := q.GetReservationForUpdate(ctx, id)
+	if err != nil {
+		return db.Reservation{}, nil, err
+	}
+	if current.State != "draft" {
+		return db.Reservation{}, nil, pgx.ErrNoRows
+	}
+	if current.Version != version {
+		return current, nil, errConflict
+	}
+	before, err := loadView(ctx, q, current)
+	if err != nil {
+		return db.Reservation{}, nil, err
+	}
+	for k, value := range draftFields(current) {
+		if !fields.Has(k) {
+			fields.Set(k, value)
+		}
+	}
+	input, problems := parseDraft(fields)
+	var rooms []roomInput
+	if fields.Has("rooms") {
+		parsed, ok := parseRooms(fields.Get("rooms"))
+		if !ok {
+			problems["rooms"] = roomsParseProblem
+		} else {
+			rooms = parsed
+			if msg := roomsProblem(before, rooms); msg != "" {
+				problems["rooms"] = msg
+			}
+		}
+	}
+	if len(problems) != 0 {
+		return db.Reservation{}, problems, nil
+	}
+	updated, err := q.UpdateDraft(ctx, db.UpdateDraftParams{
+		ID: id, Version: version, BookerName: input.BookerName, BookerKana: input.BookerKana,
+		Phone: input.Phone, Email: input.Email, Notes: input.Notes, CheckIn: input.CheckIn, CheckOut: input.CheckOut,
+		Adults: input.Adults, Children: input.Children, ArrivalTime: input.ArrivalTime,
+		Parking: input.Parking, Breakfast: input.Breakfast, Dinner: input.Dinner,
+		ParkingCount: input.ParkingCount, BreakfastCount: input.BreakfastCount, DinnerCount: input.DinnerCount,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return current, nil, errConflict
+	}
+	if err != nil {
+		return db.Reservation{}, nil, err
+	}
+	if fields.Has("rooms") {
+		if err := saveRooms(ctx, q, id, before.Rooms, rooms); err != nil {
+			return db.Reservation{}, nil, err
+		}
+	}
+	view, err := loadView(ctx, q, updated)
+	if err != nil {
+		return db.Reservation{}, nil, err
+	}
+	if err := recordHistory(ctx, q, staff.ID, "下書き編集", &before, view); err != nil {
+		return db.Reservation{}, nil, err
+	}
+	return updated, nil, nil
+}
+
+func saveDraft(ctx context.Context, pool *pgxpool.Pool, staff db.CurrentStaffRow, fields url.Values, id pgtype.UUID) (db.Reservation, map[string]string, error) {
 	var version int32
 	if id.Valid {
 		v, err := strconv.ParseInt(fields.Get("version"), 10, 32)
 		if err != nil || v < 1 {
 			return db.Reservation{}, map[string]string{"version": "版が必要です"}, nil
 		}
-		current, err := q.GetDraft(ctx, id)
-		if err != nil {
-			return db.Reservation{}, nil, err
-		}
 		version = int32(v)
-		if current.Version != version {
-			return current, nil, errConflict
-		}
-		for k, value := range draftFields(current) {
-			if !fields.Has(k) {
-				fields.Set(k, value)
-			}
-		}
 	}
-	input, problems := parseDraft(fields)
+	var saved db.Reservation
+	var problems map[string]string
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		var err error
+		if id.Valid {
+			saved, problems, err = updateDraft(ctx, q, staff, fields, id, version)
+		} else {
+			saved, problems, err = createDraft(ctx, q, staff, fields)
+		}
+		return err
+	})
+	if err != nil {
+		if errors.Is(err, errConflict) {
+			return saved, nil, errConflict
+		}
+		return db.Reservation{}, nil, err
+	}
 	if len(problems) != 0 {
 		return db.Reservation{}, problems, nil
 	}
-	input.StaffID = staff.ID
-	if !id.Valid {
-		saved, err := q.CreateDraft(ctx, input)
-		return db.Reservation(saved), nil, err
-	}
-	saved, err := q.UpdateDraft(ctx, db.UpdateDraftParams{
-		ID: id, Version: version, StaffID: staff.ID, BookerName: input.BookerName, BookerKana: input.BookerKana,
-		Phone: input.Phone, Email: input.Email, Notes: input.Notes, CheckIn: input.CheckIn, CheckOut: input.CheckOut,
-		Adults: input.Adults, Children: input.Children, RoomType: input.RoomType, ArrivalTime: input.ArrivalTime,
-		Parking: input.Parking, Breakfast: input.Breakfast, Dinner: input.Dinner,
-		ParkingCount: input.ParkingCount, BreakfastCount: input.BreakfastCount, DinnerCount: input.DinnerCount,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		current, err := q.GetDraft(ctx, id)
-		if err != nil {
-			return db.Reservation{}, nil, err
-		}
-		return current, nil, errConflict
-	}
-	return db.Reservation(saved), nil, err
+	return saved, nil, nil
 }
 
-func draftRoutes(mux *http.ServeMux, q *db.Queries) {
+func draftRoutes(mux *http.ServeMux, pool *pgxpool.Pool, q *db.Queries) {
 	save := func(w http.ResponseWriter, r *http.Request) {
 		var id pgtype.UUID
 		status := 201
@@ -226,12 +406,13 @@ func draftRoutes(mux *http.ServeMux, q *db.Queries) {
 			}
 			status = 200
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 32768)
+		// 30 rooms x 100 chars plus 2000-char notes, with Japanese characters percent-encoded up to 9 bytes each.
+		r.Body = http.MaxBytesReader(w, r.Body, 65536)
 		if r.ParseForm() != nil || len(r.PostForm) == 0 {
 			w.WriteHeader(400)
 			return
 		}
-		saved, problems, err := saveDraft(r.Context(), q, r.Context().Value(staffKey{}).(db.CurrentStaffRow), r.PostForm, id)
+		saved, problems, err := saveDraft(r.Context(), pool, r.Context().Value(staffKey{}).(db.CurrentStaffRow), r.PostForm, id)
 		if errors.Is(err, errConflict) {
 			sendReservation(r.Context(), w, 409, q, saved)
 			return

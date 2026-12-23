@@ -83,7 +83,7 @@ func routes(pool *pgxpool.Pool, store scs.Store) http.Handler {
 		w.WriteHeader(204)
 	})
 	protected := http.NewServeMux()
-	draftRoutes(protected, q)
+	draftRoutes(protected, pool, q)
 	roomRoutes(protected, pool)
 	lifecycleRoutes(protected, pool)
 	guestRoutes(protected, pool)

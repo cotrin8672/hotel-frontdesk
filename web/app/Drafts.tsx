@@ -3,8 +3,8 @@ import { choices, Detail, DraftForm, type Draft } from "./DraftForm";
 import StayActions, { stateLabel } from "./StayActions";
 import Guests from "./Guests";
 
-type Row = Pick<Draft, "id" | "reservation_no" | "booker_name" | "booker_kana" | "check_in" | "check_out" | "adults" | "children" | "room_type">
-  & { total: number; state: string; version: number; parking: string; breakfast: string; dinner: string; updated_at: string };
+type Row = Pick<Draft, "id" | "reservation_no" | "booker_name" | "booker_kana" | "check_in" | "check_out" | "adults" | "children">
+  & { room_type: string; room_count: number; total: number; state: string; version: number; parking: string; breakfast: string; dinner: string; updated_at: string };
 const today = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date());
 
 export default function Drafts(p: { login: string; expired: () => void }) {
@@ -62,6 +62,9 @@ export default function Drafts(p: { login: string; expired: () => void }) {
     setOffset(page);
     open();
   });
+  const updated = (next: Draft) => setDraft(cur =>
+    // 宿泊者名の保存などの遅れた応答で draft の版だけが新しくなると、古い入力内容が競合検出なしで上書き保存されるため。
+    !editing() && cur && String(next.id) === String(cur.id) && next.version >= cur.version ? next : cur);
   const save = (body: URLSearchParams) => {
     const d = draft();
     void request(d ? `/${d.id}` : "", d ? "PATCH" : "POST", async res => open(await res.json()), body);
@@ -123,7 +126,7 @@ export default function Drafts(p: { login: string; expired: () => void }) {
           <button class="columns row" onClick={() => void request(`/${row.id}`, "GET", async res => open(await res.json()))}>
             <span>{row.reservation_no}</span><strong>{row.booker_name || row.booker_kana || "氏名未入力"}<small>{stateLabel[row.state] ?? row.state}</small></strong>
             <span>{row.check_in ?? "未定"} 〜 {row.check_out ?? "未定"}</span>
-            <span>{row.room_type || "部屋未定"}<small>大人 {row.adults ?? "—"} / 子 {row.children ?? "—"}</small></span>
+            <span>{row.room_type || "部屋未定"}{row.room_count >= 2 ? `・${row.room_count}室` : ""}<small>大人 {row.adults ?? "—"} / 子 {row.children ?? "—"}</small></span>
             <span class="services">
               <For each={[row.parking, row.breakfast, row.dinner]}>{(value, i) =>
                 <span data-value={value}>{["駐","朝","夕"][i()]} {choices[value]}</span>}
@@ -146,8 +149,8 @@ export default function Drafts(p: { login: string; expired: () => void }) {
         <Show when={editing()} fallback={
           <Show when={draft()}>{d => <>
             <Detail draft={d()} />
-            <StayActions draft={d()} login={p.login} expired={p.expired} updated={next => setDraft(next)} />
-            <Guests draft={d()} login={p.login} expired={p.expired} updated={next => setDraft(next)} />
+            <StayActions draft={d()} login={p.login} expired={p.expired} updated={updated} />
+            <Guests draft={d()} login={p.login} expired={p.expired} updated={updated} />
             <nav class="mt-3"><Show when={d().state === "draft"}><button onClick={() => open(d(), true)}>編集</button></Show>
               <button onClick={() => void download(d())}>Excel出力（架空様式）</button></nav>
             <Show when={d().state !== "draft"}><button onClick={() => void list(offset())}>一覧へ戻る</button></Show>

@@ -60,7 +60,7 @@ func sampleTemplate() (*bytes.Buffer, error) {
 	return f.WriteToBuffer()
 }
 
-func reservationExcel(template []byte, d db.Reservation) (*bytes.Buffer, error) {
+func reservationExcel(template []byte, d db.Reservation, rooms []db.ListReservationRoomsRow) (*bytes.Buffer, error) {
 	f, err := excelize.OpenReader(bytes.NewReader(template))
 	if err != nil {
 		return nil, err
@@ -68,6 +68,13 @@ func reservationExcel(template []byte, d db.Reservation) (*bytes.Buffer, error) 
 	defer f.Close()
 	values := draftFields(d)
 	values["reservation_no"] = d.ReservationNo
+	roomTypes := make([]string, 0, len(rooms))
+	for _, room := range rooms {
+		if room.RoomType != "" {
+			roomTypes = append(roomTypes, room.RoomType)
+		}
+	}
+	values["room_type"] = strings.Join(roomTypes, "、")
 	if d.CheckIn.Valid && d.CheckOut.Valid {
 		values["nights"] = strconv.FormatInt((d.CheckOut.Time.Unix()-d.CheckIn.Time.Unix())/86400, 10)
 	}
@@ -123,7 +130,12 @@ func exportDraft(q *db.Queries) http.HandlerFunc {
 			sendReservation(r.Context(), w, 409, q, d)
 			return
 		}
-		file, err := reservationExcel(template.Bytes(), d)
+		rooms, err := q.ListReservationRooms(r.Context(), id)
+		if err != nil {
+			w.WriteHeader(503)
+			return
+		}
+		file, err := reservationExcel(template.Bytes(), d, rooms)
 		if err != nil {
 			w.WriteHeader(500)
 			return

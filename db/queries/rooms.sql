@@ -47,23 +47,8 @@ WHERE (sqlc.arg(room_type)::text = '' OR r.room_type = sqlc.arg(room_type))
 ORDER BY length(r.number), r.number;
 
 -- name: StayRoom :one
-INSERT INTO room_periods (room_id, kind, reservation_id, starts_on, ends_on, reason, created_by)
-VALUES ($1, 'stay', $2, $3, $4, $5, $6) RETURNING id;
-
--- name: ActiveStay :one
-SELECT p.id, p.room_id, p.starts_on, p.ends_on, r.number, r.room_type, r.capacity
-FROM room_periods p JOIN rooms r ON r.id = p.room_id
-WHERE p.reservation_id = $1 AND p.kind = 'stay' AND p.released_at IS NULL
-FOR UPDATE OF p;
-
--- name: FindActiveStay :one
-SELECT p.id, p.room_id, p.starts_on, p.ends_on, r.number, r.room_type, r.capacity
-FROM room_periods p JOIN rooms r ON r.id = p.room_id
-WHERE p.reservation_id = $1 AND p.kind = 'stay' AND p.released_at IS NULL;
-
--- name: ReleaseStay :execrows
-UPDATE room_periods SET released_at = now(), released_by = sqlc.arg(actor)::bigint
-WHERE id = $1 AND released_at IS NULL;
+INSERT INTO room_periods (room_id, kind, reservation_id, reservation_room_id, starts_on, ends_on, reason, created_by)
+VALUES ($1, 'stay', $2, $3, $4, $5, $6, $7) RETURNING id;
 
 -- name: ReleaseReservationStays :execrows
 UPDATE room_periods SET released_at = now(), released_by = sqlc.arg(actor)::bigint,

@@ -46,12 +46,23 @@ func checkLifecycle(t *testing.T, pool *pgxpool.Pool, client *http.Client, base 
 	today := todayJST().Time.Format("2006-01-02")
 	create := func(name string) db.Reservation {
 		status, d := post("", url.Values{"booker_name": {name}, "phone": {"090-0000-0040"},
-			"adults": {"2"}, "children": {"0"}, "room_type": {"和室"},
+			"adults": {"2"}, "children": {"0"}, "rooms": {`[{"room_type":"和室"}]`},
 			"check_in": {today}, "check_out": {todayJST().Time.AddDate(0, 0, 2).Format("2006-01-02")}})
 		if status != 201 {
 			t.Fatalf("create draft %d", status)
 		}
 		return d
+	}
+	rr := func(d db.Reservation) int64 {
+		t.Helper()
+		rooms, err := db.New(pool).ListReservationRooms(ctx, d.ID)
+		if err != nil || len(rooms) == 0 {
+			t.Fatal("reservation rooms missing", err)
+		}
+		return rooms[0].ID
+	}
+	move := func(d db.Reservation, room int64) url.Values {
+		return url.Values{"version": {strconv.Itoa(int(d.Version))}, "reservation_room_id": {strconv.FormatInt(rr(d), 10)}, "room_id": {strconv.FormatInt(room, 10)}}
 	}
 	ids := []int64{}
 	rows, err := pool.Query(ctx, "SELECT id FROM rooms WHERE number IN ('401','402') ORDER BY number")
@@ -112,7 +123,7 @@ func checkLifecycle(t *testing.T, pool *pgxpool.Pool, client *http.Client, base 
 		t.Fatalf("second room %d", status)
 	}
 	status := 0
-	if status, winner = post("/"+winner.ID.String()+"/move", confirm(winner, ids[1])); status != 409 {
+	if status, winner = post("/"+winner.ID.String()+"/move", move(winner, ids[1])); status != 409 {
 		t.Fatalf("move conflict %d", status)
 	}
 	loser, _ = db.New(pool).GetReservation(ctx, loser.ID)
@@ -134,10 +145,12 @@ func checkLifecycle(t *testing.T, pool *pgxpool.Pool, client *http.Client, base 
 	if n, err := db.New(pool).ReleaseRoom(ctx, db.ReleaseRoomParams{ID: activeStayID, Actor: 1}); err != nil || n != 0 {
 		t.Fatal("maintenance release must not release stay allocation", n, err)
 	}
-	if status, winner = post("/"+winner.ID.String()+"/move", url.Values{"version": {strconv.Itoa(int(winner.Version))}, "room_id": {strconv.FormatInt(ids[1], 10)}, "effective": {"2099-01-01"}}); status != 200 {
+	moveFields := move(winner, ids[1])
+	moveFields.Set("effective", "2099-01-01")
+	if status, winner = post("/"+winner.ID.String()+"/move", moveFields); status != 200 {
 		t.Fatalf("move after cancel %d", status)
 	}
-	if stay, err := db.New(pool).FindActiveStay(ctx, winner.ID); err != nil || stay.StartsOn.Time.Format("2006-01-02") != today || stay.RoomID != ids[1] {
+	if rooms, err := db.New(pool).ListReservationRooms(ctx, winner.ID); err != nil || len(rooms) == 0 || rooms[0].StartsOn.Time.Format("2006-01-02") != today || rooms[0].RoomID.Int64 != ids[1] {
 		t.Fatal("move must not create a future room gap", err)
 	}
 	// Guest names are required before check-in, and invalid entries are rejected atomically.
@@ -149,7 +162,7 @@ func checkLifecycle(t *testing.T, pool *pgxpool.Pool, client *http.Client, base 
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM reservation_history WHERE reservation_id=$1", winner.ID).Scan(&historyBefore); err != nil {
 		t.Fatal(err)
 	}
-	if status, _ := post("/"+winner.ID.String()+"/guests", url.Values{"version": {strconv.Itoa(int(winner.Version))}, "guests": {`[{"name":"","kana":"x"}]`}}); status != 422 {
+	if status, _ := post("/"+winner.ID.String()+"/guests", url.Values{"version": {strconv.Itoa(int(winner.Version))}, "guests": {fmtGuest("", "x", rr(winner))}}); status != 422 {
 		t.Fatalf("invalid guest accepted %d", status)
 	}
 	var historyAfter int
@@ -163,7 +176,7 @@ func checkLifecycle(t *testing.T, pool *pgxpool.Pool, client *http.Client, base 
 	if guests, err := db.New(pool).ListGuests(ctx, winner.ID); err != nil || len(guests) != 0 {
 		t.Fatal("invalid guest was saved")
 	}
-	if status, winner = post("/"+winner.ID.String()+"/guests", url.Values{"version": {strconv.Itoa(int(winner.Version))}, "guests": {`[{"name":"宿泊 花子","kana":"シュクハク ハナコ"}]`}}); status != 200 {
+	if status, winner = post("/"+winner.ID.String()+"/guests", url.Values{"version": {strconv.Itoa(int(winner.Version))}, "guests": {fmtGuest("宿泊 花子", "シュクハク ハナコ", rr(winner))}}); status != 200 {
 		t.Fatalf("guests %d", status)
 	}
 	guestList, err := db.New(pool).ListGuests(ctx, winner.ID)
@@ -176,7 +189,7 @@ func checkLifecycle(t *testing.T, pool *pgxpool.Pool, client *http.Client, base 
 		t.Fatal("guest update not audited with before/after guests", err)
 	}
 	// Conflict responses carry the latest guests so the screen never overwrites them with an empty list.
-	staleGuestStatus, staleView := send("POST", "/"+winner.ID.String()+"/guests", url.Values{"version": {strconv.Itoa(int(winner.Version - 1))}, "guests": {`[{"name":"上書き","kana":""}]`}})
+	staleGuestStatus, staleView := send("POST", "/"+winner.ID.String()+"/guests", url.Values{"version": {strconv.Itoa(int(winner.Version - 1))}, "guests": {fmtGuest("上書き", "", rr(winner))}})
 	if staleGuestStatus != 409 || len(staleView.Guests) != 1 || staleView.Guests[0].Name != "宿泊 花子" {
 		t.Fatalf("stale guest update %d %v", staleGuestStatus, staleView.Guests)
 	}
@@ -189,7 +202,7 @@ func checkLifecycle(t *testing.T, pool *pgxpool.Pool, client *http.Client, base 
 	if status, winner = post("/"+winner.ID.String()+"/checkin", url.Values{"version": {strconv.Itoa(int(winner.Version))}}); status != 200 || winner.State != "staying" || !winner.ActualCheckIn.Valid {
 		t.Fatalf("checkin %d %s", status, winner.State)
 	}
-	if status, _ := post("/"+winner.ID.String()+"/guests", url.Values{"version": {strconv.Itoa(int(winner.Version))}, "guests": {`[{"name":"宿泊中変更","kana":""}]`}}); status != 422 {
+	if status, _ := post("/"+winner.ID.String()+"/guests", url.Values{"version": {strconv.Itoa(int(winner.Version))}, "guests": {fmtGuest("宿泊中変更", "", rr(winner))}}); status != 422 {
 		t.Fatalf("guest edit while staying accepted %d", status)
 	}
 	if status, winner = post("/"+winner.ID.String()+"/checkout", url.Values{"version": {strconv.Itoa(int(winner.Version))}}); status != 200 || winner.State != "completed" || !winner.ActualCheckOut.Valid {
@@ -207,24 +220,24 @@ func checkLifecycle(t *testing.T, pool *pgxpool.Pool, client *http.Client, base 
 	futureDate := todayJST().Time.AddDate(0, 0, 2).Format("2006-01-02")
 	futureEnd := todayJST().Time.AddDate(0, 0, 4).Format("2006-01-02")
 	status, future := post("", url.Values{"booker_name": {"Future"}, "phone": {"090-0000-0040"}, "adults": {"1"},
-		"children": {"0"}, "room_type": {"和室"}, "check_in": {futureDate}, "check_out": {futureEnd}})
+		"children": {"0"}, "rooms": {`[{"room_type":"和室"}]`}, "check_in": {futureDate}, "check_out": {futureEnd}})
 	if status != 201 {
 		t.Fatalf("future draft %d", status)
 	}
 	if status, future = post("/"+future.ID.String()+"/confirm", url.Values{"version": {"1"}, "room_id": {strconv.FormatInt(extra, 10)}}); status != 200 {
 		t.Fatalf("confirm future %d", status)
 	}
-	if status, future = post("/"+future.ID.String()+"/guests", url.Values{"version": {strconv.Itoa(int(future.Version))}, "guests": {`[{"name":"未来 太郎","kana":""}]`}}); status != 200 {
+	if status, future = post("/"+future.ID.String()+"/guests", url.Values{"version": {strconv.Itoa(int(future.Version))}, "guests": {fmtGuest("未来 太郎", "", rr(future))}}); status != 200 {
 		t.Fatalf("future guests %d", status)
 	}
 	if status, _ := post("/"+future.ID.String()+"/checkin", url.Values{"version": {strconv.Itoa(int(future.Version))}}); status != 422 {
 		t.Fatalf("early check-in accepted %d", status)
 	}
-	checkCleaning(t, pool, client, base, post, ids)
+	checkCleaning(t, pool, client, base, post, ids, rr)
 }
 
 // The next guest enters a room only after the previous one checked out and the room was cleaned (spec 16).
-func checkCleaning(t *testing.T, pool *pgxpool.Pool, client *http.Client, base string, post func(string, url.Values) (int, db.Reservation), ids []int64) {
+func checkCleaning(t *testing.T, pool *pgxpool.Pool, client *http.Client, base string, post func(string, url.Values) (int, db.Reservation), ids []int64, rr func(db.Reservation) int64) {
 	ctx := t.Context()
 	day := func(offset int) string { return todayJST().Time.AddDate(0, 0, offset).Format("2006-01-02") }
 	v := func(d db.Reservation) string { return strconv.Itoa(int(d.Version)) }
@@ -242,14 +255,14 @@ func checkCleaning(t *testing.T, pool *pgxpool.Pool, client *http.Client, base s
 	ready := func() db.Reservation {
 		t.Helper()
 		status, d := post("", url.Values{"booker_name": {"清掃"}, "phone": {"090-0000-0041"}, "adults": {"1"}, "children": {"0"},
-			"room_type": {"和室"}, "check_in": {day(0)}, "check_out": {day(1)}})
+			"rooms": {`[{"room_type":"和室"}]`}, "check_in": {day(0)}, "check_out": {day(1)}})
 		if status != 201 {
 			t.Fatalf("cleaning draft %d", status)
 		}
 		if status, d = post("/"+d.ID.String()+"/confirm", url.Values{"version": {v(d)}, "room_id": {strconv.FormatInt(ids[1], 10)}}); status != 200 {
 			t.Fatalf("cleaning confirm %d", status)
 		}
-		if status, d = post("/"+d.ID.String()+"/guests", url.Values{"version": {v(d)}, "guests": {`[{"name":"清掃 確認","kana":""}]`}}); status != 200 {
+		if status, d = post("/"+d.ID.String()+"/guests", url.Values{"version": {v(d)}, "guests": {fmtGuest("清掃 確認", "", rr(d))}}); status != 200 {
 			t.Fatalf("cleaning guests %d", status)
 		}
 		return d
@@ -304,7 +317,7 @@ func checkCleaning(t *testing.T, pool *pgxpool.Pool, client *http.Client, base s
 		t.Fatalf("check-in after overstay cleared %d", status)
 	}
 	// Moving a staying guest leaves the old room waiting for cleaning.
-	if status, _ := post("/"+arriving.ID.String()+"/move", url.Values{"version": {v(arriving)}, "room_id": {strconv.FormatInt(ids[0], 10)}}); status != 200 {
+	if status, _ := post("/"+arriving.ID.String()+"/move", url.Values{"version": {v(arriving)}, "reservation_room_id": {strconv.FormatInt(rr(arriving), 10)}, "room_id": {strconv.FormatInt(ids[0], 10)}}); status != 200 {
 		t.Fatalf("in-stay move %d", status)
 	}
 	arriving, _ = db.New(pool).GetReservation(ctx, arriving.ID)
@@ -333,10 +346,10 @@ func checkCleaning(t *testing.T, pool *pgxpool.Pool, client *http.Client, base s
 		t.Fatal("board must show the vacated room as waiting for cleaning")
 	}
 	// Moving back into the uncleaned room is rejected and leaves the current room untouched.
-	if status, _ := post("/"+arriving.ID.String()+"/move", url.Values{"version": {v(arriving)}, "room_id": {strconv.FormatInt(ids[1], 10)}}); status != 422 {
+	if status, _ := post("/"+arriving.ID.String()+"/move", url.Values{"version": {v(arriving)}, "reservation_room_id": {strconv.FormatInt(rr(arriving), 10)}, "room_id": {strconv.FormatInt(ids[1], 10)}}); status != 422 {
 		t.Fatalf("in-stay move into an uncleaned room accepted %d", status)
 	}
-	if stay, err := db.New(pool).FindActiveStay(ctx, arriving.ID); err != nil || stay.RoomID != ids[0] {
+	if rooms, err := db.New(pool).ListReservationRooms(ctx, arriving.ID); err != nil || len(rooms) == 0 || rooms[0].RoomID.Int64 != ids[0] {
 		t.Fatal("rejected move changed the stay", err)
 	}
 	if status := cleaned(ids[1]); status != 204 || board() {
@@ -359,4 +372,9 @@ func checkCleaning(t *testing.T, pool *pgxpool.Pool, client *http.Client, base s
 	if status, _ := post("/"+late.ID.String()+"/checkin", url.Values{"version": {v(late)}}); status != 422 {
 		t.Fatalf("check-in on the departure date accepted %d", status)
 	}
+}
+
+func fmtGuest(name, kana string, reservationRoomID int64) string {
+	raw, _ := json.Marshal([]map[string]any{{"name": name, "kana": kana, "reservation_room_id": reservationRoomID}})
+	return string(raw)
 }

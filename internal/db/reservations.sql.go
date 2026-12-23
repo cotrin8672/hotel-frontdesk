@@ -12,32 +12,39 @@ import (
 )
 
 const addGuest = `-- name: AddGuest :exec
-INSERT INTO reservation_guests (reservation_id, name, kana) VALUES ($1, $2, $3)
+INSERT INTO reservation_guests (reservation_room_id, name, kana) VALUES ($1, $2, $3)
 `
 
 type AddGuestParams struct {
-	ReservationID pgtype.UUID `json:"reservation_id"`
-	Name          string      `json:"name"`
-	Kana          string      `json:"kana"`
+	ReservationRoomID int64  `json:"reservation_room_id"`
+	Name              string `json:"name"`
+	Kana              string `json:"kana"`
 }
 
 func (q *Queries) AddGuest(ctx context.Context, arg AddGuestParams) error {
-	_, err := q.db.Exec(ctx, addGuest, arg.ReservationID, arg.Name, arg.Kana)
+	_, err := q.db.Exec(ctx, addGuest, arg.ReservationRoomID, arg.Name, arg.Kana)
+	return err
+}
+
+const addReservationRoom = `-- name: AddReservationRoom :exec
+INSERT INTO reservation_rooms (reservation_id, room_type) VALUES ($1, $2)
+`
+
+type AddReservationRoomParams struct {
+	ReservationID pgtype.UUID `json:"reservation_id"`
+	RoomType      string      `json:"room_type"`
+}
+
+func (q *Queries) AddReservationRoom(ctx context.Context, arg AddReservationRoomParams) error {
+	_, err := q.db.Exec(ctx, addReservationRoom, arg.ReservationID, arg.RoomType)
 	return err
 }
 
 const createDraft = `-- name: CreateDraft :one
-WITH saved AS (
-    INSERT INTO reservations (booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes,
-        room_type, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
-    RETURNING id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, room_type, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out
-), recorded AS (
-    INSERT INTO reservation_history (reservation_id, version, staff_id, reason, after_data)
-    SELECT saved.id, saved.version, $18::bigint, '下書き作成', to_jsonb(saved) FROM saved
-    RETURNING reservation_id
-)
-SELECT saved.id, saved.facility_id, saved.reservation_no, saved.state, saved.version, saved.booker_name, saved.booker_kana, saved.phone, saved.email, saved.check_in, saved.check_out, saved.adults, saved.children, saved.notes, saved.created_at, saved.room_type, saved.arrival_time, saved.parking, saved.breakfast, saved.dinner, saved.parking_count, saved.breakfast_count, saved.dinner_count, saved.updated_at, saved.actual_check_in, saved.actual_check_out FROM saved JOIN recorded ON recorded.reservation_id = saved.id
+INSERT INTO reservations (booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes,
+    arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+RETURNING id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out
 `
 
 type CreateDraftParams struct {
@@ -50,7 +57,6 @@ type CreateDraftParams struct {
 	Adults         pgtype.Int4 `json:"adults"`
 	Children       pgtype.Int4 `json:"children"`
 	Notes          string      `json:"notes"`
-	RoomType       string      `json:"room_type"`
 	ArrivalTime    string      `json:"arrival_time"`
 	Parking        string      `json:"parking"`
 	Breakfast      string      `json:"breakfast"`
@@ -58,39 +64,9 @@ type CreateDraftParams struct {
 	ParkingCount   pgtype.Int4 `json:"parking_count"`
 	BreakfastCount pgtype.Int4 `json:"breakfast_count"`
 	DinnerCount    pgtype.Int4 `json:"dinner_count"`
-	StaffID        int64       `json:"staff_id"`
 }
 
-type CreateDraftRow struct {
-	ID             pgtype.UUID        `json:"id"`
-	FacilityID     int32              `json:"facility_id"`
-	ReservationNo  string             `json:"reservation_no"`
-	State          string             `json:"state"`
-	Version        int32              `json:"version"`
-	BookerName     string             `json:"booker_name"`
-	BookerKana     string             `json:"booker_kana"`
-	Phone          string             `json:"phone"`
-	Email          string             `json:"email"`
-	CheckIn        pgtype.Date        `json:"check_in"`
-	CheckOut       pgtype.Date        `json:"check_out"`
-	Adults         pgtype.Int4        `json:"adults"`
-	Children       pgtype.Int4        `json:"children"`
-	Notes          string             `json:"notes"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	RoomType       string             `json:"room_type"`
-	ArrivalTime    string             `json:"arrival_time"`
-	Parking        string             `json:"parking"`
-	Breakfast      string             `json:"breakfast"`
-	Dinner         string             `json:"dinner"`
-	ParkingCount   pgtype.Int4        `json:"parking_count"`
-	BreakfastCount pgtype.Int4        `json:"breakfast_count"`
-	DinnerCount    pgtype.Int4        `json:"dinner_count"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	ActualCheckIn  pgtype.Date        `json:"actual_check_in"`
-	ActualCheckOut pgtype.Date        `json:"actual_check_out"`
-}
-
-func (q *Queries) CreateDraft(ctx context.Context, arg CreateDraftParams) (CreateDraftRow, error) {
+func (q *Queries) CreateDraft(ctx context.Context, arg CreateDraftParams) (Reservation, error) {
 	row := q.db.QueryRow(ctx, createDraft,
 		arg.BookerName,
 		arg.BookerKana,
@@ -101,7 +77,6 @@ func (q *Queries) CreateDraft(ctx context.Context, arg CreateDraftParams) (Creat
 		arg.Adults,
 		arg.Children,
 		arg.Notes,
-		arg.RoomType,
 		arg.ArrivalTime,
 		arg.Parking,
 		arg.Breakfast,
@@ -109,9 +84,8 @@ func (q *Queries) CreateDraft(ctx context.Context, arg CreateDraftParams) (Creat
 		arg.ParkingCount,
 		arg.BreakfastCount,
 		arg.DinnerCount,
-		arg.StaffID,
 	)
-	var i CreateDraftRow
+	var i Reservation
 	err := row.Scan(
 		&i.ID,
 		&i.FacilityID,
@@ -128,7 +102,6 @@ func (q *Queries) CreateDraft(ctx context.Context, arg CreateDraftParams) (Creat
 		&i.Children,
 		&i.Notes,
 		&i.CreatedAt,
-		&i.RoomType,
 		&i.ArrivalTime,
 		&i.Parking,
 		&i.Breakfast,
@@ -144,7 +117,7 @@ func (q *Queries) CreateDraft(ctx context.Context, arg CreateDraftParams) (Creat
 }
 
 const deleteGuests = `-- name: DeleteGuests :exec
-DELETE FROM reservation_guests WHERE reservation_id = $1
+DELETE FROM reservation_guests g USING reservation_rooms rr WHERE rr.id = g.reservation_room_id AND rr.reservation_id = $1
 `
 
 func (q *Queries) DeleteGuests(ctx context.Context, reservationID pgtype.UUID) error {
@@ -152,8 +125,25 @@ func (q *Queries) DeleteGuests(ctx context.Context, reservationID pgtype.UUID) e
 	return err
 }
 
+const deleteReservationRoom = `-- name: DeleteReservationRoom :execrows
+DELETE FROM reservation_rooms WHERE id = $1 AND reservation_id = $2
+`
+
+type DeleteReservationRoomParams struct {
+	ID            int64       `json:"id"`
+	ReservationID pgtype.UUID `json:"reservation_id"`
+}
+
+func (q *Queries) DeleteReservationRoom(ctx context.Context, arg DeleteReservationRoomParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteReservationRoom, arg.ID, arg.ReservationID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getDraft = `-- name: GetDraft :one
-SELECT id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, room_type, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out FROM reservations WHERE id = $1 AND state = 'draft'
+SELECT id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out FROM reservations WHERE id = $1 AND state = 'draft'
 `
 
 func (q *Queries) GetDraft(ctx context.Context, id pgtype.UUID) (Reservation, error) {
@@ -175,7 +165,6 @@ func (q *Queries) GetDraft(ctx context.Context, id pgtype.UUID) (Reservation, er
 		&i.Children,
 		&i.Notes,
 		&i.CreatedAt,
-		&i.RoomType,
 		&i.ArrivalTime,
 		&i.Parking,
 		&i.Breakfast,
@@ -191,7 +180,7 @@ func (q *Queries) GetDraft(ctx context.Context, id pgtype.UUID) (Reservation, er
 }
 
 const getReservation = `-- name: GetReservation :one
-SELECT id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, room_type, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out FROM reservations WHERE id = $1
+SELECT id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out FROM reservations WHERE id = $1
 `
 
 func (q *Queries) GetReservation(ctx context.Context, id pgtype.UUID) (Reservation, error) {
@@ -213,7 +202,6 @@ func (q *Queries) GetReservation(ctx context.Context, id pgtype.UUID) (Reservati
 		&i.Children,
 		&i.Notes,
 		&i.CreatedAt,
-		&i.RoomType,
 		&i.ArrivalTime,
 		&i.Parking,
 		&i.Breakfast,
@@ -229,7 +217,7 @@ func (q *Queries) GetReservation(ctx context.Context, id pgtype.UUID) (Reservati
 }
 
 const getReservationForUpdate = `-- name: GetReservationForUpdate :one
-SELECT id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, room_type, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out FROM reservations WHERE id = $1 FOR UPDATE
+SELECT id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out FROM reservations WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) GetReservationForUpdate(ctx context.Context, id pgtype.UUID) (Reservation, error) {
@@ -251,7 +239,6 @@ func (q *Queries) GetReservationForUpdate(ctx context.Context, id pgtype.UUID) (
 		&i.Children,
 		&i.Notes,
 		&i.CreatedAt,
-		&i.RoomType,
 		&i.ArrivalTime,
 		&i.Parking,
 		&i.Breakfast,
@@ -268,7 +255,9 @@ func (q *Queries) GetReservationForUpdate(ctx context.Context, id pgtype.UUID) (
 
 const listDrafts = `-- name: ListDrafts :many
 SELECT id, reservation_no, booker_name, booker_kana, check_in, check_out, adults, children,
-       room_type, parking, breakfast, dinner, updated_at, state, count(*) OVER() AS total
+       COALESCE((SELECT string_agg(DISTINCT rr.room_type, '、') FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id AND rr.room_type <> ''), '')::text AS room_type,
+       (SELECT count(*) FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id)::int AS room_count,
+       parking, breakfast, dinner, updated_at, state, count(*) OVER() AS total
 FROM reservations WHERE state = 'draft'
 AND ($1::date IS NULL OR check_in >= $1)
 AND ($2::date IS NULL OR check_in <= $2)
@@ -300,6 +289,7 @@ type ListDraftsRow struct {
 	Adults        pgtype.Int4        `json:"adults"`
 	Children      pgtype.Int4        `json:"children"`
 	RoomType      string             `json:"room_type"`
+	RoomCount     int32              `json:"room_count"`
 	Parking       string             `json:"parking"`
 	Breakfast     string             `json:"breakfast"`
 	Dinner        string             `json:"dinner"`
@@ -334,6 +324,7 @@ func (q *Queries) ListDrafts(ctx context.Context, arg ListDraftsParams) ([]ListD
 			&i.Adults,
 			&i.Children,
 			&i.RoomType,
+			&i.RoomCount,
 			&i.Parking,
 			&i.Breakfast,
 			&i.Dinner,
@@ -352,13 +343,16 @@ func (q *Queries) ListDrafts(ctx context.Context, arg ListDraftsParams) ([]ListD
 }
 
 const listGuests = `-- name: ListGuests :many
-SELECT id, name, kana FROM reservation_guests WHERE reservation_id = $1 ORDER BY id
+SELECT g.id, g.name, g.kana, g.reservation_room_id
+FROM reservation_guests g JOIN reservation_rooms rr ON rr.id = g.reservation_room_id
+WHERE rr.reservation_id = $1 ORDER BY g.id
 `
 
 type ListGuestsRow struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
-	Kana string `json:"kana"`
+	ID                int64  `json:"id"`
+	Name              string `json:"name"`
+	Kana              string `json:"kana"`
+	ReservationRoomID int64  `json:"reservation_room_id"`
 }
 
 func (q *Queries) ListGuests(ctx context.Context, reservationID pgtype.UUID) ([]ListGuestsRow, error) {
@@ -370,7 +364,62 @@ func (q *Queries) ListGuests(ctx context.Context, reservationID pgtype.UUID) ([]
 	items := []ListGuestsRow{}
 	for rows.Next() {
 		var i ListGuestsRow
-		if err := rows.Scan(&i.ID, &i.Name, &i.Kana); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Kana,
+			&i.ReservationRoomID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReservationRooms = `-- name: ListReservationRooms :many
+SELECT rr.id, rr.room_type, p.id AS stay_id, p.room_id, r.number, r.room_type AS assigned_type, r.capacity, p.starts_on, p.ends_on
+FROM reservation_rooms rr
+LEFT JOIN room_periods p ON p.reservation_room_id = rr.id AND p.kind = 'stay' AND p.released_at IS NULL
+LEFT JOIN rooms r ON r.id = p.room_id
+WHERE rr.reservation_id = $1 ORDER BY rr.id
+`
+
+type ListReservationRoomsRow struct {
+	ID           int64       `json:"id"`
+	RoomType     string      `json:"room_type"`
+	StayID       pgtype.Int8 `json:"stay_id"`
+	RoomID       pgtype.Int8 `json:"room_id"`
+	Number       pgtype.Text `json:"number"`
+	AssignedType pgtype.Text `json:"assigned_type"`
+	Capacity     pgtype.Int4 `json:"capacity"`
+	StartsOn     pgtype.Date `json:"starts_on"`
+	EndsOn       pgtype.Date `json:"ends_on"`
+}
+
+func (q *Queries) ListReservationRooms(ctx context.Context, reservationID pgtype.UUID) ([]ListReservationRoomsRow, error) {
+	rows, err := q.db.Query(ctx, listReservationRooms, reservationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListReservationRoomsRow{}
+	for rows.Next() {
+		var i ListReservationRoomsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.RoomType,
+			&i.StayID,
+			&i.RoomID,
+			&i.Number,
+			&i.AssignedType,
+			&i.Capacity,
+			&i.StartsOn,
+			&i.EndsOn,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -383,7 +432,9 @@ func (q *Queries) ListGuests(ctx context.Context, reservationID pgtype.UUID) ([]
 
 const listReservations = `-- name: ListReservations :many
 SELECT id, reservation_no, booker_name, booker_kana, state, check_in, check_out, adults, children,
-       room_type, parking, breakfast, dinner, updated_at, version, count(*) OVER() AS total
+       COALESCE((SELECT string_agg(DISTINCT rr.room_type, '、') FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id AND rr.room_type <> ''), '')::text AS room_type,
+       (SELECT count(*) FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id)::int AS room_count,
+       parking, breakfast, dinner, updated_at, version, count(*) OVER() AS total
 FROM reservations
 WHERE ($1::text IS NULL OR state = $1)
 AND ($2::date IS NULL OR check_in >= $2)
@@ -418,6 +469,7 @@ type ListReservationsRow struct {
 	Adults        pgtype.Int4        `json:"adults"`
 	Children      pgtype.Int4        `json:"children"`
 	RoomType      string             `json:"room_type"`
+	RoomCount     int32              `json:"room_count"`
 	Parking       string             `json:"parking"`
 	Breakfast     string             `json:"breakfast"`
 	Dinner        string             `json:"dinner"`
@@ -454,6 +506,7 @@ func (q *Queries) ListReservations(ctx context.Context, arg ListReservationsPara
 			&i.Adults,
 			&i.Children,
 			&i.RoomType,
+			&i.RoomCount,
 			&i.Parking,
 			&i.Breakfast,
 			&i.Dinner,
@@ -498,11 +551,29 @@ func (q *Queries) RecordHistory(ctx context.Context, arg RecordHistoryParams) er
 	return err
 }
 
+const setReservationRoomType = `-- name: SetReservationRoomType :execrows
+UPDATE reservation_rooms SET room_type = $1 WHERE id = $2 AND reservation_id = $3
+`
+
+type SetReservationRoomTypeParams struct {
+	RoomType      string      `json:"room_type"`
+	ID            int64       `json:"id"`
+	ReservationID pgtype.UUID `json:"reservation_id"`
+}
+
+func (q *Queries) SetReservationRoomType(ctx context.Context, arg SetReservationRoomTypeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setReservationRoomType, arg.RoomType, arg.ID, arg.ReservationID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setReservationState = `-- name: SetReservationState :one
 UPDATE reservations SET state = $1::text, version = version + 1, updated_at = now(),
     actual_check_in = COALESCE($2::date, actual_check_in),
     actual_check_out = COALESCE($3::date, actual_check_out)
-WHERE id = $4 RETURNING id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, room_type, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out
+WHERE id = $4 RETURNING id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out
 `
 
 type SetReservationStateParams struct {
@@ -536,7 +607,6 @@ func (q *Queries) SetReservationState(ctx context.Context, arg SetReservationSta
 		&i.Children,
 		&i.Notes,
 		&i.CreatedAt,
-		&i.RoomType,
 		&i.ArrivalTime,
 		&i.Parking,
 		&i.Breakfast,
@@ -552,22 +622,12 @@ func (q *Queries) SetReservationState(ctx context.Context, arg SetReservationSta
 }
 
 const updateDraft = `-- name: UpdateDraft :one
-WITH previous AS (
-    SELECT id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, room_type, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out FROM reservations r WHERE r.id = $18 AND r.state = 'draft' AND r.version = $19
-), saved AS (
-    UPDATE reservations SET booker_name=$1, booker_kana=$2, phone=$3, email=$4, check_in=$5, check_out=$6,
-        adults=$7, children=$8, notes=$9, room_type=$10, arrival_time=$11, parking=$12, breakfast=$13,
-        dinner=$14, parking_count=$15, breakfast_count=$16, dinner_count=$17,
-        version=reservations.version+1, updated_at=now()
-    WHERE reservations.id=$18 AND reservations.version=$19 AND state='draft'
-    RETURNING id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, room_type, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out
-), recorded AS (
-    INSERT INTO reservation_history (reservation_id, version, staff_id, reason, before_data, after_data)
-    SELECT saved.id, saved.version, $20::bigint, '下書き編集', to_jsonb(previous), to_jsonb(saved)
-    FROM saved JOIN previous ON previous.id=saved.id
-    RETURNING reservation_id
-)
-SELECT saved.id, saved.facility_id, saved.reservation_no, saved.state, saved.version, saved.booker_name, saved.booker_kana, saved.phone, saved.email, saved.check_in, saved.check_out, saved.adults, saved.children, saved.notes, saved.created_at, saved.room_type, saved.arrival_time, saved.parking, saved.breakfast, saved.dinner, saved.parking_count, saved.breakfast_count, saved.dinner_count, saved.updated_at, saved.actual_check_in, saved.actual_check_out FROM saved JOIN recorded ON recorded.reservation_id=saved.id
+UPDATE reservations SET booker_name=$1, booker_kana=$2, phone=$3, email=$4, check_in=$5, check_out=$6,
+    adults=$7, children=$8, notes=$9, arrival_time=$10, parking=$11, breakfast=$12,
+    dinner=$13, parking_count=$14, breakfast_count=$15, dinner_count=$16,
+    version=reservations.version+1, updated_at=now()
+WHERE reservations.id=$17 AND reservations.version=$18 AND state='draft'
+RETURNING id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out
 `
 
 type UpdateDraftParams struct {
@@ -580,7 +640,6 @@ type UpdateDraftParams struct {
 	Adults         pgtype.Int4 `json:"adults"`
 	Children       pgtype.Int4 `json:"children"`
 	Notes          string      `json:"notes"`
-	RoomType       string      `json:"room_type"`
 	ArrivalTime    string      `json:"arrival_time"`
 	Parking        string      `json:"parking"`
 	Breakfast      string      `json:"breakfast"`
@@ -590,39 +649,9 @@ type UpdateDraftParams struct {
 	DinnerCount    pgtype.Int4 `json:"dinner_count"`
 	ID             pgtype.UUID `json:"id"`
 	Version        int32       `json:"version"`
-	StaffID        int64       `json:"staff_id"`
 }
 
-type UpdateDraftRow struct {
-	ID             pgtype.UUID        `json:"id"`
-	FacilityID     int32              `json:"facility_id"`
-	ReservationNo  string             `json:"reservation_no"`
-	State          string             `json:"state"`
-	Version        int32              `json:"version"`
-	BookerName     string             `json:"booker_name"`
-	BookerKana     string             `json:"booker_kana"`
-	Phone          string             `json:"phone"`
-	Email          string             `json:"email"`
-	CheckIn        pgtype.Date        `json:"check_in"`
-	CheckOut       pgtype.Date        `json:"check_out"`
-	Adults         pgtype.Int4        `json:"adults"`
-	Children       pgtype.Int4        `json:"children"`
-	Notes          string             `json:"notes"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	RoomType       string             `json:"room_type"`
-	ArrivalTime    string             `json:"arrival_time"`
-	Parking        string             `json:"parking"`
-	Breakfast      string             `json:"breakfast"`
-	Dinner         string             `json:"dinner"`
-	ParkingCount   pgtype.Int4        `json:"parking_count"`
-	BreakfastCount pgtype.Int4        `json:"breakfast_count"`
-	DinnerCount    pgtype.Int4        `json:"dinner_count"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	ActualCheckIn  pgtype.Date        `json:"actual_check_in"`
-	ActualCheckOut pgtype.Date        `json:"actual_check_out"`
-}
-
-func (q *Queries) UpdateDraft(ctx context.Context, arg UpdateDraftParams) (UpdateDraftRow, error) {
+func (q *Queries) UpdateDraft(ctx context.Context, arg UpdateDraftParams) (Reservation, error) {
 	row := q.db.QueryRow(ctx, updateDraft,
 		arg.BookerName,
 		arg.BookerKana,
@@ -633,7 +662,6 @@ func (q *Queries) UpdateDraft(ctx context.Context, arg UpdateDraftParams) (Updat
 		arg.Adults,
 		arg.Children,
 		arg.Notes,
-		arg.RoomType,
 		arg.ArrivalTime,
 		arg.Parking,
 		arg.Breakfast,
@@ -643,9 +671,8 @@ func (q *Queries) UpdateDraft(ctx context.Context, arg UpdateDraftParams) (Updat
 		arg.DinnerCount,
 		arg.ID,
 		arg.Version,
-		arg.StaffID,
 	)
-	var i UpdateDraftRow
+	var i Reservation
 	err := row.Scan(
 		&i.ID,
 		&i.FacilityID,
@@ -662,7 +689,6 @@ func (q *Queries) UpdateDraft(ctx context.Context, arg UpdateDraftParams) (Updat
 		&i.Children,
 		&i.Notes,
 		&i.CreatedAt,
-		&i.RoomType,
 		&i.ArrivalTime,
 		&i.Parking,
 		&i.Breakfast,

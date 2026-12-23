@@ -1,37 +1,22 @@
 -- name: CreateDraft :one
-WITH saved AS (
-    INSERT INTO reservations (booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes,
-        room_type, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
-    RETURNING *
-), recorded AS (
-    INSERT INTO reservation_history (reservation_id, version, staff_id, reason, after_data)
-    SELECT saved.id, saved.version, sqlc.arg(staff_id)::bigint, '下書き作成', to_jsonb(saved) FROM saved
-    RETURNING reservation_id
-)
-SELECT saved.* FROM saved JOIN recorded ON recorded.reservation_id = saved.id;
+INSERT INTO reservations (booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes,
+    arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+RETURNING *;
 
 -- name: UpdateDraft :one
-WITH previous AS (
-    SELECT * FROM reservations r WHERE r.id = sqlc.arg(id) AND r.state = 'draft' AND r.version = sqlc.arg(version)
-), saved AS (
-    UPDATE reservations SET booker_name=$1, booker_kana=$2, phone=$3, email=$4, check_in=$5, check_out=$6,
-        adults=$7, children=$8, notes=$9, room_type=$10, arrival_time=$11, parking=$12, breakfast=$13,
-        dinner=$14, parking_count=$15, breakfast_count=$16, dinner_count=$17,
-        version=reservations.version+1, updated_at=now()
-    WHERE reservations.id=sqlc.arg(id) AND reservations.version=sqlc.arg(version) AND state='draft'
-    RETURNING *
-), recorded AS (
-    INSERT INTO reservation_history (reservation_id, version, staff_id, reason, before_data, after_data)
-    SELECT saved.id, saved.version, sqlc.arg(staff_id)::bigint, '下書き編集', to_jsonb(previous), to_jsonb(saved)
-    FROM saved JOIN previous ON previous.id=saved.id
-    RETURNING reservation_id
-)
-SELECT saved.* FROM saved JOIN recorded ON recorded.reservation_id=saved.id;
+UPDATE reservations SET booker_name=$1, booker_kana=$2, phone=$3, email=$4, check_in=$5, check_out=$6,
+    adults=$7, children=$8, notes=$9, arrival_time=$10, parking=$11, breakfast=$12,
+    dinner=$13, parking_count=$14, breakfast_count=$15, dinner_count=$16,
+    version=reservations.version+1, updated_at=now()
+WHERE reservations.id=sqlc.arg(id) AND reservations.version=sqlc.arg(version) AND state='draft'
+RETURNING *;
 
 -- name: ListDrafts :many
 SELECT id, reservation_no, booker_name, booker_kana, check_in, check_out, adults, children,
-       room_type, parking, breakfast, dinner, updated_at, state, count(*) OVER() AS total
+       COALESCE((SELECT string_agg(DISTINCT rr.room_type, '、') FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id AND rr.room_type <> ''), '')::text AS room_type,
+       (SELECT count(*) FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id)::int AS room_count,
+       parking, breakfast, dinner, updated_at, state, count(*) OVER() AS total
 FROM reservations WHERE state = 'draft'
 AND (sqlc.narg(date_from)::date IS NULL OR check_in >= sqlc.narg(date_from))
 AND (sqlc.narg(date_to)::date IS NULL OR check_in <= sqlc.narg(date_to))
@@ -65,7 +50,9 @@ VALUES (sqlc.arg(reservation_id), sqlc.arg(version), sqlc.arg(staff_id),
 
 -- name: ListReservations :many
 SELECT id, reservation_no, booker_name, booker_kana, state, check_in, check_out, adults, children,
-       room_type, parking, breakfast, dinner, updated_at, version, count(*) OVER() AS total
+       COALESCE((SELECT string_agg(DISTINCT rr.room_type, '、') FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id AND rr.room_type <> ''), '')::text AS room_type,
+       (SELECT count(*) FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id)::int AS room_count,
+       parking, breakfast, dinner, updated_at, version, count(*) OVER() AS total
 FROM reservations
 WHERE (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state))
 AND (sqlc.narg(date_from)::date IS NULL OR check_in >= sqlc.narg(date_from))
@@ -79,10 +66,28 @@ ORDER BY CASE WHEN sqlc.arg(by_date)::boolean THEN check_in END ASC,
 LIMIT 50 OFFSET sqlc.arg(page_offset);
 
 -- name: ListGuests :many
-SELECT id, name, kana FROM reservation_guests WHERE reservation_id = $1 ORDER BY id;
+SELECT g.id, g.name, g.kana, g.reservation_room_id
+FROM reservation_guests g JOIN reservation_rooms rr ON rr.id = g.reservation_room_id
+WHERE rr.reservation_id = $1 ORDER BY g.id;
 
 -- name: DeleteGuests :exec
-DELETE FROM reservation_guests WHERE reservation_id = $1;
+DELETE FROM reservation_guests g USING reservation_rooms rr WHERE rr.id = g.reservation_room_id AND rr.reservation_id = $1;
 
 -- name: AddGuest :exec
-INSERT INTO reservation_guests (reservation_id, name, kana) VALUES ($1, $2, $3);
+INSERT INTO reservation_guests (reservation_room_id, name, kana) VALUES ($1, $2, $3);
+
+-- name: ListReservationRooms :many
+SELECT rr.id, rr.room_type, p.id AS stay_id, p.room_id, r.number, r.room_type AS assigned_type, r.capacity, p.starts_on, p.ends_on
+FROM reservation_rooms rr
+LEFT JOIN room_periods p ON p.reservation_room_id = rr.id AND p.kind = 'stay' AND p.released_at IS NULL
+LEFT JOIN rooms r ON r.id = p.room_id
+WHERE rr.reservation_id = $1 ORDER BY rr.id;
+
+-- name: AddReservationRoom :exec
+INSERT INTO reservation_rooms (reservation_id, room_type) VALUES ($1, $2);
+
+-- name: SetReservationRoomType :execrows
+UPDATE reservation_rooms SET room_type = sqlc.arg(room_type) WHERE id = sqlc.arg(id) AND reservation_id = sqlc.arg(reservation_id);
+
+-- name: DeleteReservationRoom :execrows
+DELETE FROM reservation_rooms WHERE id = sqlc.arg(id) AND reservation_id = sqlc.arg(reservation_id);

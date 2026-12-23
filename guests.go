@@ -7,17 +7,32 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/cotrin8672/hotel-frontdesk/internal/db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/text/unicode/norm"
 )
 
 type guestRecord struct {
-	Name string `json:"name"`
-	Kana string `json:"kana"`
+	ReservationRoomID int64  `json:"reservation_room_id"`
+	Name              string `json:"name"`
+	Kana              string `json:"kana"`
+}
+
+// guestKey normalizes a guest name for duplicate detection across rooms.
+func guestKey(name string) string {
+	name = norm.NFKC.String(name)
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, name)
+	return strings.ToLower(name)
 }
 
 // Replacing the guest list increments the reservation version and is audited with the reservation row.
@@ -51,19 +66,36 @@ func replaceGuests(ctx context.Context, pool *pgxpool.Pool, id pgtype.UUID, vers
 		if cur.State != "draft" && cur.State != "confirmed" {
 			return errInvalidState
 		}
-		beforeRows, err := q.ListGuests(ctx, id)
+		before, err := loadView(ctx, q, cur)
 		if err != nil {
 			return err
 		}
-		beforeGuests := make([]guestRecord, len(beforeRows))
-		for i, g := range beforeRows {
-			beforeGuests[i] = guestRecord{Name: g.Name, Kana: g.Kana}
+		rooms := make(map[int64]db.ListReservationRoomsRow, len(before.Rooms))
+		for _, room := range before.Rooms {
+			rooms[room.ID] = room
+		}
+		counts := make(map[int64]int, len(before.Rooms))
+		// shortcut: 同姓同名の別人も拒否する。予約をまたぐ重複は判定しない(2026-12-23承認)。
+		keyRoom := make(map[string]int64)
+		for _, g := range guests {
+			if _, ok := rooms[g.ReservationRoomID]; !ok {
+				return errInvalidState
+			}
+			counts[g.ReservationRoomID]++
+			if room := rooms[g.ReservationRoomID]; room.Capacity.Valid && counts[g.ReservationRoomID] > int(room.Capacity.Int32) {
+				return errInvalidState
+			}
+			key := guestKey(g.Name)
+			if prev, seen := keyRoom[key]; seen && prev != g.ReservationRoomID {
+				return errInvalidState
+			}
+			keyRoom[key] = g.ReservationRoomID
 		}
 		if err := q.DeleteGuests(ctx, id); err != nil {
 			return err
 		}
 		for _, g := range guests {
-			if err := q.AddGuest(ctx, db.AddGuestParams{ReservationID: id, Name: g.Name, Kana: g.Kana}); err != nil {
+			if err := q.AddGuest(ctx, db.AddGuestParams{ReservationRoomID: g.ReservationRoomID, Name: g.Name, Kana: g.Kana}); err != nil {
 				return err
 			}
 		}
@@ -71,17 +103,11 @@ func replaceGuests(ctx context.Context, pool *pgxpool.Pool, id pgtype.UUID, vers
 		if err != nil {
 			return err
 		}
-		before, err := json.Marshal(map[string]any{"reservation": cur, "guests": beforeGuests})
+		after, err := loadView(ctx, q, next)
 		if err != nil {
 			return err
 		}
-		after, err := json.Marshal(map[string]any{"reservation": next, "guests": guests})
-		if err != nil {
-			return err
-		}
-		if err := q.RecordHistory(ctx, db.RecordHistoryParams{
-			ReservationID: id, Version: next.Version, StaffID: actor, Reason: "宿泊者名を更新", BeforeData: before, AfterData: after,
-		}); err != nil {
+		if err := recordHistory(ctx, q, actor, "宿泊者名を更新", &before, after); err != nil {
 			return err
 		}
 		saved = next
@@ -94,8 +120,9 @@ func guestRoutes(mux *http.ServeMux, pool *pgxpool.Pool) {
 	q := db.New(pool)
 	mux.HandleFunc("POST /api/reservations/{id}/guests", func(w http.ResponseWriter, r *http.Request) {
 		id, err := pgUUID(r.PathValue("id"))
-		// 30 guests x 200 chars, percent-encoded at up to 9 bytes per Japanese character.
-		r.Body = http.MaxBytesReader(w, r.Body, 65536)
+		// 30 guests x (name + kana) x 100 chars, percent-encoded at up to 9 bytes per Japanese character,
+		// plus JSON punctuation percent-encoded, within 131072 bytes.
+		r.Body = http.MaxBytesReader(w, r.Body, 131072)
 		if err != nil || r.ParseForm() != nil {
 			w.WriteHeader(400)
 			return

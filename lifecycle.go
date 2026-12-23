@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -37,13 +38,64 @@ func stateError(err error) int {
 		return 422
 	case errors.Is(err, errConflict), errors.Is(err, pgx.ErrNoRows):
 		return 409
-	case pgErr != nil && (pgErr.Code == "23P01" || pgErr.Code == "23505"):
+	case pgErr != nil && (pgErr.Code == "23P01" || pgErr.Code == "23505" || pgErr.Code == "40P01"):
 		return 409
 	case pgErr != nil && (pgErr.Code == "23514" || pgErr.Code == "23503"):
 		return 422
 	default:
 		return 503
 	}
+}
+
+// reservationView is both the API body and the audit snapshot.
+type reservationView struct {
+	db.Reservation
+	Rooms  []db.ListReservationRoomsRow `json:"rooms"`
+	Guests []db.ListGuestsRow           `json:"guests"`
+}
+
+type reservationResponse struct {
+	reservationView
+	Missing []string `json:"missing"`
+}
+
+func loadView(ctx context.Context, q *db.Queries, d db.Reservation) (reservationView, error) {
+	rooms, err := q.ListReservationRooms(ctx, d.ID)
+	if err != nil {
+		return reservationView{}, err
+	}
+	guests, err := q.ListGuests(ctx, d.ID)
+	if err != nil {
+		return reservationView{}, err
+	}
+	return reservationView{Reservation: d, Rooms: rooms, Guests: guests}, nil
+}
+
+func recordHistory(ctx context.Context, q *db.Queries, actor int64, reason string, before *reservationView, after reservationView) error {
+	var beforeData []byte
+	if before != nil {
+		var err error
+		beforeData, err = json.Marshal(before)
+		if err != nil {
+			return err
+		}
+	}
+	afterData, err := json.Marshal(after)
+	if err != nil {
+		return err
+	}
+	return q.RecordHistory(ctx, db.RecordHistoryParams{
+		ReservationID: after.ID, Version: after.Version, StaffID: actor,
+		Reason: reason, BeforeData: beforeData, AfterData: afterData,
+	})
+}
+
+func guestCounts(guests []db.ListGuestsRow) map[int64]int64 {
+	counts := make(map[int64]int64)
+	for _, g := range guests {
+		counts[g.ReservationRoomID]++
+	}
+	return counts
 }
 
 func transition(ctx context.Context, pool *pgxpool.Pool, id pgtype.UUID, version int32, actor db.CurrentStaffRow, action string, input url.Values) (db.Reservation, error) {
@@ -60,36 +112,34 @@ func transition(ctx context.Context, pool *pgxpool.Pool, id pgtype.UUID, version
 		if cur.Version != version {
 			return errConflict
 		}
+		view, err := loadView(ctx, q, cur)
+		if err != nil {
+			return err
+		}
+		before := &view
 		var next db.Reservation
 		switch action {
 		case "confirm":
-			next, err = confirmReservation(ctx, q, cur, actor, input)
+			next, err = confirmReservation(ctx, q, view, actor, input)
 		case "cancel":
-			next, err = cancelReservation(ctx, q, cur, actor, input)
+			next, err = cancelReservation(ctx, q, view, actor, input)
 		case "checkin":
-			next, err = checkinReservation(ctx, q, cur)
+			next, err = checkinReservation(ctx, q, view)
 		case "checkout":
-			next, err = checkoutReservation(ctx, q, cur, actor)
+			next, err = checkoutReservation(ctx, q, view, actor)
 		case "move":
-			next, err = moveReservation(ctx, q, cur, actor, input)
+			next, err = moveReservation(ctx, q, view, actor, input)
 		default:
 			err = errInvalidState
 		}
 		if err != nil {
 			return err
 		}
-		before, err := json.Marshal(cur)
+		after, err := loadView(ctx, q, next)
 		if err != nil {
 			return err
 		}
-		after, err := json.Marshal(next)
-		if err != nil {
-			return err
-		}
-		if err := q.RecordHistory(ctx, db.RecordHistoryParams{
-			ReservationID: id, Version: next.Version, StaffID: actor.ID,
-			Reason: actionHistoryReason(action, input), BeforeData: before, AfterData: after,
-		}); err != nil {
+		if err := recordHistory(ctx, q, actor.ID, actionHistoryReason(action, input), before, after); err != nil {
 			return err
 		}
 		saved = next
@@ -111,39 +161,66 @@ func roomFits(room db.Room, starts, ends time.Time, party int64) bool {
 		(!room.AvailableUntil.Valid || !ends.After(room.AvailableUntil.Time))
 }
 
-func stayRoom(ctx context.Context, q *db.Queries, id pgtype.UUID, room db.Room, starts, ends pgtype.Date, reason string, actor db.CurrentStaffRow) error {
+func stayRoom(ctx context.Context, q *db.Queries, id pgtype.UUID, room db.Room, reservationRoomID int64, starts, ends pgtype.Date, reason string, actor db.CurrentStaffRow) error {
 	_, err := q.StayRoom(ctx, db.StayRoomParams{
-		RoomID: room.ID, ReservationID: id, StartsOn: starts, EndsOn: ends, Reason: reason, CreatedBy: actor.ID,
+		RoomID: room.ID, ReservationID: id, ReservationRoomID: pgtype.Int8{Int64: reservationRoomID, Valid: true},
+		StartsOn: starts, EndsOn: ends, Reason: reason, CreatedBy: actor.ID,
 	})
 	return err
 }
 
-func confirmReservation(ctx context.Context, q *db.Queries, cur db.Reservation, actor db.CurrentStaffRow, input url.Values) (db.Reservation, error) {
-	if cur.State != "draft" || len(missingFields(cur)) != 0 {
+func confirmReservation(ctx context.Context, q *db.Queries, view reservationView, actor db.CurrentStaffRow, input url.Values) (db.Reservation, error) {
+	cur := view.Reservation
+	if cur.State != "draft" || len(missingFields(cur, view.Rooms)) != 0 {
 		return db.Reservation{}, errInvalidState
 	}
-	roomID, err := strconv.ParseInt(input.Get("room_id"), 10, 64)
-	if err != nil {
+	raw := input["room_id"]
+	if len(raw) != len(view.Rooms) {
 		return db.Reservation{}, errInvalidState
 	}
-	room, err := q.GetRoom(ctx, roomID)
-	if errors.Is(err, pgx.ErrNoRows) {
+	counts := guestCounts(view.Guests)
+	type assignment struct {
+		room db.Room
+		rrID int64
+	}
+	assignments := make([]assignment, 0, len(view.Rooms))
+	seen := make(map[int64]bool, len(view.Rooms))
+	var total int64
+	for i, rawID := range raw {
+		roomID, err := strconv.ParseInt(rawID, 10, 64)
+		if err != nil || seen[roomID] {
+			return db.Reservation{}, errInvalidState
+		}
+		seen[roomID] = true
+		room, err := q.GetRoom(ctx, roomID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return db.Reservation{}, errInvalidState
+		}
+		if err != nil {
+			return db.Reservation{}, err
+		}
+		rr := view.Rooms[i]
+		if room.RoomType != rr.RoomType || !roomFits(room, cur.CheckIn.Time, cur.CheckOut.Time, counts[rr.ID]) {
+			return db.Reservation{}, errInvalidState
+		}
+		total += int64(room.Capacity)
+		assignments = append(assignments, assignment{room: room, rrID: rr.ID})
+	}
+	if total < int64(cur.Adults.Int32)+int64(cur.Children.Int32) {
 		return db.Reservation{}, errInvalidState
 	}
-	if err != nil {
-		return db.Reservation{}, err
-	}
-	party := int64(cur.Adults.Int32) + int64(cur.Children.Int32)
-	if room.RoomType != cur.RoomType || !roomFits(room, cur.CheckIn.Time, cur.CheckOut.Time, party) {
-		return db.Reservation{}, errInvalidState
-	}
-	if err := stayRoom(ctx, q, cur.ID, room, cur.CheckIn, cur.CheckOut, "予約割当", actor); err != nil {
-		return db.Reservation{}, err
+	// Insert stays in ascending room_id order so concurrent confirms assigning the same rooms in reverse order do not deadlock.
+	sort.Slice(assignments, func(i, j int) bool { return assignments[i].room.ID < assignments[j].room.ID })
+	for _, a := range assignments {
+		if err := stayRoom(ctx, q, cur.ID, a.room, a.rrID, cur.CheckIn, cur.CheckOut, "予約割当", actor); err != nil {
+			return db.Reservation{}, err
+		}
 	}
 	return q.SetReservationState(ctx, db.SetReservationStateParams{ID: cur.ID, State: "confirmed"})
 }
 
-func cancelReservation(ctx context.Context, q *db.Queries, cur db.Reservation, actor db.CurrentStaffRow, input url.Values) (db.Reservation, error) {
+func cancelReservation(ctx context.Context, q *db.Queries, view reservationView, actor db.CurrentStaffRow, input url.Values) (db.Reservation, error) {
+	cur := view.Reservation
 	reason := strings.TrimSpace(input.Get("reason"))
 	if (cur.State != "draft" && cur.State != "confirmed") || reason == "" || len([]rune(reason)) > 200 {
 		return db.Reservation{}, errInvalidState
@@ -166,30 +243,35 @@ func roomReady(ctx context.Context, q *db.Queries, roomID int64, id pgtype.UUID)
 	return err
 }
 
-func checkinReservation(ctx context.Context, q *db.Queries, cur db.Reservation) (db.Reservation, error) {
+func checkinReservation(ctx context.Context, q *db.Queries, view reservationView) (db.Reservation, error) {
+	cur := view.Reservation
 	todayDate := todayJST()
 	today := todayDate.Time
 	if cur.State != "confirmed" || today.Before(cur.CheckIn.Time) || !today.Before(cur.CheckOut.Time) {
 		return db.Reservation{}, errInvalidState
 	}
-	guests, err := q.ListGuests(ctx, cur.ID)
-	if err != nil {
-		return db.Reservation{}, err
-	}
-	if len(guests) == 0 {
+	if len(view.Rooms) == 0 {
 		return db.Reservation{}, errInvalidState
 	}
-	stay, err := q.ActiveStay(ctx, cur.ID)
-	if err != nil {
-		return db.Reservation{}, err
+	counts := guestCounts(view.Guests)
+	roomIDs := make([]int64, 0, len(view.Rooms))
+	for _, rr := range view.Rooms {
+		if !rr.RoomID.Valid || counts[rr.ID] < 1 {
+			return db.Reservation{}, errInvalidState
+		}
+		roomIDs = append(roomIDs, rr.RoomID.Int64)
 	}
-	if err := roomReady(ctx, q, stay.RoomID, cur.ID); err != nil {
-		return db.Reservation{}, err
+	sort.Slice(roomIDs, func(i, j int) bool { return roomIDs[i] < roomIDs[j] })
+	for _, roomID := range roomIDs {
+		if err := roomReady(ctx, q, roomID, cur.ID); err != nil {
+			return db.Reservation{}, err
+		}
 	}
 	return q.SetReservationState(ctx, db.SetReservationStateParams{ID: cur.ID, State: "staying", ActualCheckIn: todayDate})
 }
 
-func checkoutReservation(ctx context.Context, q *db.Queries, cur db.Reservation, actor db.CurrentStaffRow) (db.Reservation, error) {
+func checkoutReservation(ctx context.Context, q *db.Queries, view reservationView, actor db.CurrentStaffRow) (db.Reservation, error) {
+	cur := view.Reservation
 	if cur.State != "staying" {
 		return db.Reservation{}, errInvalidState
 	}
@@ -199,23 +281,36 @@ func checkoutReservation(ctx context.Context, q *db.Queries, cur db.Reservation,
 	return q.SetReservationState(ctx, db.SetReservationStateParams{ID: cur.ID, State: "completed", ActualCheckOut: todayJST()})
 }
 
-func moveReservation(ctx context.Context, q *db.Queries, cur db.Reservation, actor db.CurrentStaffRow, input url.Values) (db.Reservation, error) {
+func moveReservation(ctx context.Context, q *db.Queries, view reservationView, actor db.CurrentStaffRow, input url.Values) (db.Reservation, error) {
+	cur := view.Reservation
 	if cur.State != "confirmed" && cur.State != "staying" {
 		return db.Reservation{}, errInvalidState
 	}
-	active, err := q.ActiveStay(ctx, cur.ID)
+	rrID, err := strconv.ParseInt(input.Get("reservation_room_id"), 10, 64)
 	if err != nil {
-		return db.Reservation{}, err
-	}
-	roomID, err := strconv.ParseInt(input.Get("room_id"), 10, 64)
-	if err != nil || roomID == active.RoomID {
 		return db.Reservation{}, errInvalidState
 	}
-	effective := active.StartsOn
+	var target db.ListReservationRoomsRow
+	found := false
+	for _, rr := range view.Rooms {
+		if rr.ID == rrID && rr.RoomID.Valid && rr.StayID.Valid {
+			target = rr
+			found = true
+			break
+		}
+	}
+	if !found {
+		return db.Reservation{}, errInvalidState
+	}
+	roomID, err := strconv.ParseInt(input.Get("room_id"), 10, 64)
+	if err != nil || roomID == target.RoomID.Int64 {
+		return db.Reservation{}, errInvalidState
+	}
+	effective := target.StartsOn
 	if cur.State == "staying" {
 		effective = todayJST()
 	}
-	if effective.Time.Before(active.StartsOn.Time) || !effective.Time.Before(active.EndsOn.Time) {
+	if effective.Time.Before(target.StartsOn.Time) || !effective.Time.Before(target.EndsOn.Time) {
 		return db.Reservation{}, errInvalidState
 	}
 	room, err := q.GetRoom(ctx, roomID)
@@ -225,8 +320,18 @@ func moveReservation(ctx context.Context, q *db.Queries, cur db.Reservation, act
 	if err != nil {
 		return db.Reservation{}, err
 	}
-	party := int64(cur.Adults.Int32) + int64(cur.Children.Int32)
-	if !roomFits(room, effective.Time, active.EndsOn.Time, party) {
+	party := guestCounts(view.Guests)[target.ID]
+	if !roomFits(room, effective.Time, target.EndsOn.Time, party) {
+		return db.Reservation{}, errInvalidState
+	}
+	total := int64(room.Capacity)
+	for _, rr := range view.Rooms {
+		if rr.ID == target.ID || !rr.Capacity.Valid {
+			continue
+		}
+		total += int64(rr.Capacity.Int32)
+	}
+	if total < int64(cur.Adults.Int32)+int64(cur.Children.Int32) {
 		return db.Reservation{}, errInvalidState
 	}
 	staying := cur.State == "staying"
@@ -235,35 +340,24 @@ func moveReservation(ctx context.Context, q *db.Queries, cur db.Reservation, act
 			return db.Reservation{}, err
 		}
 	}
-	if _, err := q.ExchangeStay(ctx, db.ExchangeStayParams{ID: active.ID, Effective: effective, Actor: actor.ID, Vacated: staying}); err != nil {
+	if _, err := q.ExchangeStay(ctx, db.ExchangeStayParams{ID: target.StayID.Int64, Effective: effective, Actor: actor.ID, Vacated: staying}); err != nil {
 		return db.Reservation{}, err
 	}
-	if err := stayRoom(ctx, q, cur.ID, room, effective, active.EndsOn, "部屋移動", actor); err != nil {
+	if err := stayRoom(ctx, q, cur.ID, room, target.ID, effective, target.EndsOn, "部屋移動", actor); err != nil {
 		return db.Reservation{}, err
 	}
 	return q.SetReservationState(ctx, db.SetReservationStateParams{ID: cur.ID, State: cur.State})
 }
 
-type reservationResponse struct {
-	db.Reservation
-	Missing []string              `json:"missing"`
-	Stay    *db.FindActiveStayRow `json:"stay,omitempty"`
-	Guests  []db.ListGuestsRow    `json:"guests"`
-}
-
 func sendReservation(ctx context.Context, w http.ResponseWriter, status int, q *db.Queries, d db.Reservation) {
-	guests, err := q.ListGuests(ctx, d.ID)
+	view, err := loadView(ctx, q, d)
 	if err != nil {
 		w.WriteHeader(503)
 		return
 	}
-	view := reservationResponse{Reservation: d, Missing: missingFields(d), Guests: guests}
-	if stay, err := q.FindActiveStay(ctx, d.ID); err == nil {
-		view.Stay = &stay
-	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(view)
+	json.NewEncoder(w).Encode(reservationResponse{reservationView: view, Missing: missingFields(d, view.Rooms)})
 }
 
 func lifecycleRoutes(mux *http.ServeMux, pool *pgxpool.Pool) {

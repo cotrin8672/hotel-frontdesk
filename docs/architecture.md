@@ -8,7 +8,7 @@
 | API型 | 初期はGoとTypeScriptで手書き。ずれや更新負担が実際に生じたら `tygo` を検討。OpenAPI生成は初期構成に含めない。 |
 | 文字起こし | 館内の `whisper.cpp`（`whisper-server`）。ブラウザー録音を `ffmpeg` でWAVへ変換して渡す。ローカル処理失敗時に外部へ自動転送しない。 |
 | 項目抽出 | 正規化・入力検証・カード情報除外はGo。必要になったら構造化JSONを返す軽量LLMを接続する。外部APIが第一候補だが、事業者・モデル・接続実装は保留。 |
-| 帳票 | `excelize` / Typst。Typstは版を固定して日本語フォントを同梱する方針。発行済みPDFの再印刷は保存済みファイルを返す。 |
+| 帳票 | `excelize` / Typst 0.15.1（`mise install` で導入）。日本語フォント（BIZ UDPGothic / BIZ UDPMincho、SIL OFL）を同梱し、実行ファイルは環境変数 `TYPST` で指定、未設定なら PATH の `typst` を使う。発行済みPDFはDBに保存してバックアップ対象とし、再印刷は保存済みファイルを返す。個人情報は引数・環境変数に渡さず、権限付き一時ファイルでTypstへ渡して実行後に消す。 |
 
 ## 設計を広げる判断基準（KISS）
 

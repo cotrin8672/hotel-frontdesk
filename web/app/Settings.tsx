@@ -1,4 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
+import DocumentSettings from "./DocumentSettings";
 
 type Rate = { id: number; room_type: string; unit: "room" | "person"; amount: number; child_amount: number | null; weekdays: number[]; starts_on: string | null; ends_on: string | null };
 type Method = { name: string; active: boolean };
@@ -124,7 +125,7 @@ export default function Settings(p: { login: string; expired: () => void }) {
 
   return (
     <>
-      <h1>料金設定</h1>
+      <h1>料金・帳票設定</h1>
       <Show when={notice()}><p role="alert">{notice()}</p></Show>
       <Show when={loaded()} fallback={<p>読み込み中…</p>}>
         <h2 class="mt-4">料金表</h2>
@@ -217,6 +218,7 @@ export default function Settings(p: { login: string; expired: () => void }) {
           </form>
         </article>
       </Show>
+      <DocumentSettings login={p.login} expired={p.expired} />
     </>
   );
 }

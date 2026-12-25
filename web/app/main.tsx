@@ -93,7 +93,7 @@ function App() {
     { key: "today" as const, label: "今日", icon: "sun" },
     { key: "drafts" as const, label: "予約", icon: "list" },
     { key: "rooms" as const, label: "客室", icon: "rooms" },
-    ...(user()?.role === "admin" ? [{ key: "settings" as const, label: "料金設定", icon: "yen" }, { key: "staff" as const, label: "スタッフ管理", icon: "staff" }] : []),
+    ...(user()?.role === "admin" ? [{ key: "settings" as const, label: "料金・帳票設定", icon: "yen" }, { key: "staff" as const, label: "スタッフ管理", icon: "staff" }] : []),
     { key: "password" as const, label: "パスワード変更", icon: "key" },
   ];
   const newReservation = () => {

@@ -57,9 +57,10 @@ type reservationView struct {
 
 type reservationResponse struct {
 	reservationView
-	Missing []string `json:"missing"`
-	Paid    int64    `json:"paid"`
-	Balance *int64   `json:"balance"`
+	Missing   []string              `json:"missing"`
+	Paid      int64                 `json:"paid"`
+	Balance   *int64                `json:"balance"`
+	Documents []db.ListDocumentsRow `json:"documents"`
 }
 
 func loadView(ctx context.Context, q *db.Queries, d db.Reservation) (reservationView, error) {
@@ -362,6 +363,11 @@ func sendReservation(ctx context.Context, w http.ResponseWriter, status int, q *
 		w.WriteHeader(503)
 		return
 	}
+	docs, err := q.ListDocuments(ctx, d.ID)
+	if err != nil {
+		w.WriteHeader(503)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	var paid int64
@@ -375,7 +381,7 @@ func sendReservation(ctx context.Context, w http.ResponseWriter, status int, q *
 		b := int64(view.Charge.Int32) - paid
 		balance = &b
 	}
-	json.NewEncoder(w).Encode(reservationResponse{reservationView: view, Missing: missingFields(d, view.Rooms), Paid: paid, Balance: balance})
+	json.NewEncoder(w).Encode(reservationResponse{reservationView: view, Missing: missingFields(d, view.Rooms), Paid: paid, Balance: balance, Documents: docs})
 }
 
 func lifecycleRoutes(mux *http.ServeMux, pool *pgxpool.Pool) {

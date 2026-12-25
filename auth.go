@@ -92,6 +92,8 @@ func routes(pool *pgxpool.Pool, store scs.Store) http.Handler {
 	todayRoutes(protected, q)
 	historyRoutes(protected, q)
 	settingsRoutes(protected, q)
+	documentSettingsRoutes(protected, q)
+	documentRoutes(protected, pool)
 	api.Handle("/api/", requireStaff(q, s, protected))
 	mux := handler(pool.Ping)
 	sessions := s.LoadAndSave(api)

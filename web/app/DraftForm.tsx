@@ -25,7 +25,8 @@ const fields = groups.map(group => group.items).flat();
 type Key = typeof fields[number][0];
 export type ReservationRoom = { id: number; room_type: string; stay_id: number | null; room_id: number | null; number: string | null; assigned_type: string | null; capacity: number | null; starts_on: string | null; ends_on: string | null };
 export type Payment = { id: number; amount: number; paid_on: string; method: string; reference: string; confirmed: boolean; voided: boolean; void_reason: string; staff: string };
-export type Draft = { id: string; reservation_no: string; version: number; state: string; missing: string[]; rooms: ReservationRoom[]; guests: { id: number; name: string; kana: string; reservation_room_id: number }[]; charge: number | null; payments: Payment[]; paid: number; balance: number | null } & Record<Key, string | number | null>;
+export type Document = { id: number; kind: "receipt" | "certificate"; number: string; payment_id: number | null; guest_id: number | null; recipient: string; issued_at: string; staff: string; voided: boolean; void_reason: string; replaces_id: number | null };
+export type Draft = { id: string; reservation_no: string; version: number; state: string; missing: string[]; rooms: ReservationRoom[]; guests: { id: number; name: string; kana: string; reservation_room_id: number }[]; charge: number | null; payments: Payment[]; documents: Document[]; paid: number; balance: number | null } & Record<Key, string | number | null>;
 export const choices: Record<string, string> = { UNKNOWN: "未確認", YES: "あり", NO: "なし" };
 const display = (key: Key, value: string) => ["parking","breakfast","dinner"].includes(key) ? choices[value] : value || "未入力";
 

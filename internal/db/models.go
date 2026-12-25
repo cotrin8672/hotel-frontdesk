@@ -8,6 +8,31 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type DocumentSetting struct {
+	ID                int64              `json:"id"`
+	Enabled           bool               `json:"enabled"`
+	FacilityName      string             `json:"facility_name"`
+	IssuerName        string             `json:"issuer_name"`
+	Address           string             `json:"address"`
+	Phone             string             `json:"phone"`
+	Invoice           bool               `json:"invoice"`
+	RegistrationNo    string             `json:"registration_no"`
+	RegistrationFrom  pgtype.Date        `json:"registration_from"`
+	RegistrationUntil pgtype.Date        `json:"registration_until"`
+	TaxCategories     []byte             `json:"tax_categories"`
+	Rounding          string             `json:"rounding"`
+	Honorific         string             `json:"honorific"`
+	ReceiptNote       string             `json:"receipt_note"`
+	ReceiptPrefix     string             `json:"receipt_prefix"`
+	CertificatePrefix string             `json:"certificate_prefix"`
+	CertificateText   string             `json:"certificate_text"`
+	Design            string             `json:"design"`
+	IssueRole         string             `json:"issue_role"`
+	VoidRole          string             `json:"void_role"`
+	CreatedBy         pgtype.Int8        `json:"created_by"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+}
+
 type Reservation struct {
 	ID             pgtype.UUID        `json:"id"`
 	FacilityID     int32              `json:"facility_id"`

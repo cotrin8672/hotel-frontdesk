@@ -4,6 +4,7 @@ import StayActions, { stateLabel } from "./StayActions";
 import Guests from "./Guests";
 import History from "./History";
 import Billing from "./Billing";
+import Documents from "./Documents";
 
 type Row = Pick<Draft, "id" | "reservation_no" | "booker_name" | "booker_kana" | "check_in" | "check_out" | "adults" | "children">
   & { room_type: string; room_count: number; total: number; state: string; version: number; parking: string; breakfast: string; dinner: string; updated_at: string };
@@ -182,6 +183,7 @@ export default function Drafts(p: { login: string; expired: () => void }) {
               </fieldset>
               <Guests draft={d()} login={p.login} expired={p.expired} updated={updated} onEditing={setGuestEditing} />
               <Billing draft={d()} login={p.login} expired={p.expired} updated={updated} onEditing={setBillingEditing} />
+              <Documents draft={d()} login={p.login} expired={p.expired} updated={updated} />
               <History id={id} version={d().version} login={p.login} expired={p.expired} />
               <nav class="mt-3"><Show when={["draft", "confirmed", "staying"].includes(d().state)}><button onClick={() => {
                 if (!dirty() || confirm("未保存の入力を破棄して編集しますか？")) open(d(), true);

@@ -4,6 +4,7 @@ node = "22.23.4"
 pnpm = "10.34.5"
 sqlc = "1.31.1"
 "aqua:pressly/goose" = "3.30.2"
+"aqua:typst/typst" = "0.15.1"
 
 [tasks.check]
 description = "Check application, mock and development Compose"

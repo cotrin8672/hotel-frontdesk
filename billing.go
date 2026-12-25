@@ -224,6 +224,11 @@ func changePayments(ctx context.Context, pool *pgxpool.Pool, id pgtype.UUID, ver
 func billingRoutes(mux *http.ServeMux, pool *pgxpool.Pool) {
 	pooled := db.New(pool)
 	handleErr := func(w http.ResponseWriter, r *http.Request, id pgtype.UUID, err error) {
+		var receiptErr *activeReceiptError
+		if errors.As(err, &receiptErr) {
+			reply(w, 422, map[string]string{"payment": "領収書 " + receiptErr.number + " を失効してから取り消してください"}, nil)
+			return
+		}
 		if errors.Is(err, errInvalidMethod) {
 			reply(w, 422, map[string]string{"method": "支払方法を選択してください"}, nil)
 			return
@@ -365,6 +370,13 @@ func billingRoutes(mux *http.ServeMux, pool *pgxpool.Pool) {
 	}, nil))
 
 	mux.HandleFunc("POST /api/reservations/{id}/payments/{pid}/void", paymentAction("void", func(ctx context.Context, q *db.Queries, r *http.Request, user db.CurrentStaffRow, id pgtype.UUID, pid int64, reason string) error {
+		number, err := q.ActiveReceiptNumber(ctx, pid)
+		if err == nil {
+			return &activeReceiptError{number: number}
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		n, err := q.VoidPayment(ctx, db.VoidPaymentParams{Actor: user.ID, Reason: reason, ID: pid, ReservationID: id})
 		if err != nil {
 			return err

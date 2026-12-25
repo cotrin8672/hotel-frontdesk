@@ -363,6 +363,48 @@ func (q *Queries) ListGuests(ctx context.Context, reservationID pgtype.UUID) ([]
 	return items, nil
 }
 
+const listHistory = `-- name: ListHistory :many
+SELECT h.version, h.reason, h.changed_at, s.login_id AS staff, h.before_data, h.after_data
+FROM reservation_history h JOIN staff s ON s.id = h.staff_id
+WHERE h.reservation_id = $1 ORDER BY h.version DESC
+`
+
+type ListHistoryRow struct {
+	Version    int32              `json:"version"`
+	Reason     string             `json:"reason"`
+	ChangedAt  pgtype.Timestamptz `json:"changed_at"`
+	Staff      string             `json:"staff"`
+	BeforeData []byte             `json:"before_data"`
+	AfterData  []byte             `json:"after_data"`
+}
+
+func (q *Queries) ListHistory(ctx context.Context, reservationID pgtype.UUID) ([]ListHistoryRow, error) {
+	rows, err := q.db.Query(ctx, listHistory, reservationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListHistoryRow{}
+	for rows.Next() {
+		var i ListHistoryRow
+		if err := rows.Scan(
+			&i.Version,
+			&i.Reason,
+			&i.ChangedAt,
+			&i.Staff,
+			&i.BeforeData,
+			&i.AfterData,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listReservationRooms = `-- name: ListReservationRooms :many
 SELECT rr.id, rr.room_type, p.id AS stay_id, p.room_id, r.number, r.room_type AS assigned_type, r.capacity, p.starts_on, p.ends_on
 FROM reservation_rooms rr

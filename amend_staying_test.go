@@ -292,5 +292,21 @@ func checkAmendConcurrent(c *amendClient) {
 		if overlapping != 1 {
 			t.Fatalf("i=%d overlapping assignments=%d want 1", i, overlapping)
 		}
+		// Clean up so the staying assignment on 603 does not block later tests.
+		if _, err := c.pool.Exec(ctx, `UPDATE room_periods SET released_at = now(), released_by = created_by WHERE reservation_id = $1 AND released_at IS NULL`, a.ID); err != nil {
+			t.Fatalf("i=%d release a assignments: %v", i, err)
+		}
+		if _, err := c.pool.Exec(ctx, `UPDATE reservations SET state = 'cancelled', actual_check_in = NULL WHERE id = $1`, a.ID); err != nil {
+			t.Fatalf("i=%d cancel a: %v", i, err)
+		}
+		tag, err = c.pool.Exec(ctx, `UPDATE reservations SET state = 'cancelled' WHERE id = $1 AND state = 'confirmed'`, b.ID)
+		if err != nil {
+			t.Fatalf("i=%d cancel b: %v", i, err)
+		}
+		if tag.RowsAffected() == 1 {
+			if _, err := c.pool.Exec(ctx, `UPDATE room_periods SET released_at = now(), released_by = created_by WHERE reservation_id = $1 AND released_at IS NULL`, b.ID); err != nil {
+				t.Fatalf("i=%d release b assignments: %v", i, err)
+			}
+		}
 	}
 }

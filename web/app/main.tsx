@@ -4,6 +4,7 @@ import "./style.css";
 import Drafts from "./Drafts";
 import Account from "./Account";
 import Rooms from "./Rooms";
+import Today from "./Today";
 
 type User = { login_id: string; role: "staff" | "admin"; must_change: boolean };
 const iconPaths: Record<string, string> = {
@@ -12,6 +13,7 @@ const iconPaths: Record<string, string> = {
   plus: "M12 5v14M5 12h14",
   staff: "M16 21v-7M8 21v-7M12 3a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM4 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2",
   key: "M15 7a4 4 0 1 1-1.2 7.8L7 21H3v-4l6.2-6.8A4 4 0 0 1 15 7z",
+  sun: "M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
 };
 function Icon(p: { name: string; class?: string }) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class={p.class ?? "h-4 w-4"} aria-hidden="true"><path d={iconPaths[p.name]} /></svg>;
@@ -20,7 +22,7 @@ const todayLabel = () => new Intl.DateTimeFormat("ja-JP", { year: "numeric", mon
 
 function App() {
   const [user, setUser] = createSignal<User>();
-  const [page, setPage] = createSignal<"drafts" | "rooms" | "staff" | "password">("drafts");
+  const [page, setPage] = createSignal<"today" | "drafts" | "rooms" | "staff" | "password">("today");
   const tabs = new BroadcastChannel("frontdesk-session");
   const pendingLogout = "frontdesk:logout-pending";
   const expire = () => { setUser(undefined); setError("再度ログインしてください"); };
@@ -73,7 +75,7 @@ function App() {
         const staff: User = await me.json();
         if (localStorage.getItem(pendingLogout)) return;
         if (action === "login") tabs.postMessage({ login: staff.login_id, mustChange: staff.must_change });
-        setPage(staff.must_change ? "password" : "drafts");
+        setPage(staff.must_change ? "password" : "today");
         setUser(staff);
       } else throw new Error();
     } catch {
@@ -86,12 +88,16 @@ function App() {
   onMount(() => void update(localStorage.getItem(pendingLogout) ? "logout" : undefined));
   const locked = () => !!user()?.must_change;
   const navItems = () => locked() ? [{ key: "password" as const, label: "パスワード変更", icon: "key" }] : [
+    { key: "today" as const, label: "今日", icon: "sun" },
     { key: "drafts" as const, label: "予約", icon: "list" },
     { key: "rooms" as const, label: "客室", icon: "rooms" },
     ...(user()?.role === "admin" ? [{ key: "staff" as const, label: "スタッフ管理", icon: "staff" }] : []),
     { key: "password" as const, label: "パスワード変更", icon: "key" },
   ];
-  const newReservation = () => { if (!locked()) { setPage("drafts"); window.dispatchEvent(new CustomEvent("frontdesk:new")); } };
+  const newReservation = () => {
+    if (locked()) return;
+    if (window.dispatchEvent(new CustomEvent("frontdesk:new", { cancelable: true }))) setPage("drafts");
+  };
   return (
     <Show when={user()} fallback={
       <div class="flex min-h-screen items-center justify-center bg-stone-50 px-4">
@@ -150,13 +156,16 @@ function App() {
             <p class="ml-auto text-xs text-stone-500 tabular-nums md:text-sm">{todayLabel()}</p>
             <button class="btn md:hidden px-2 py-1 text-xs" disabled={busy()} onClick={() => void update("logout")}>ログアウト</button>
           </header>
-          <main class="desk px-4 py-5 md:px-8 md:py-6">
+          <main class="px-4 py-5 md:px-8 md:py-6" classList={{ desk: page() !== "today" }}>
             <Show when={page() === "rooms"}>
               <Rooms login={user()!.login_id} admin={user()!.role === "admin"} expired={expire} />
             </Show>
             <Show when={page() === "password" || page() === "staff"}>
               <Account login={user()!.login_id} staff={page() === "staff"} expired={expire}
                 changed={() => { void update("logout"); setError("変更しました。新しいパスワードでログインしてください"); }} />
+            </Show>
+            <Show when={page() === "today"}>
+              <Today login={user()!.login_id} expired={expire} open={(id) => { if (window.dispatchEvent(new CustomEvent("frontdesk:open", { detail: id, cancelable: true }))) setPage("drafts"); }} />
             </Show>
             <Show when={!user()!.must_change}>
               <div hidden={page() !== "drafts"}>

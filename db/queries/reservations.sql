@@ -48,6 +48,11 @@ INSERT INTO reservation_history (reservation_id, version, staff_id, reason, befo
 VALUES (sqlc.arg(reservation_id), sqlc.arg(version), sqlc.arg(staff_id),
     sqlc.arg(reason), sqlc.arg(before_data), sqlc.arg(after_data));
 
+-- name: ListHistory :many
+SELECT h.version, h.reason, h.changed_at, s.login_id AS staff, h.before_data, h.after_data
+FROM reservation_history h JOIN staff s ON s.id = h.staff_id
+WHERE h.reservation_id = $1 ORDER BY h.version DESC;
+
 -- name: ListReservations :many
 SELECT id, reservation_no, booker_name, booker_kana, state, check_in, check_out, adults, children,
        COALESCE((SELECT string_agg(DISTINCT rr.room_type, '、') FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id AND rr.room_type <> '' AND rr.removed_at IS NULL), '')::text AS room_type,

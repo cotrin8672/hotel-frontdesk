@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, onCleanup, Show } from "solid-js";
 import { createStore } from "solid-js/store";
 import type { Draft } from "./DraftForm";
 
@@ -10,7 +10,7 @@ function roomLabel(index: number, room: Room) {
   return `部屋${index + 1}${parts.length ? `（${parts.join("・")}）` : ""}`;
 }
 
-export default function Guests(p: { draft: Draft; login: string; updated: (d: Draft) => void; expired: () => void }) {
+export default function Guests(p: { draft: Draft; login: string; updated: (d: Draft) => void; expired: () => void; onEditing: (editing: boolean) => void }) {
   const [editing, setEditing] = createSignal(false);
   const [rows, setRows] = createStore<Row[]>([]);
   const [editRooms, setEditRooms] = createSignal<Room[]>([]);
@@ -20,6 +20,7 @@ export default function Guests(p: { draft: Draft; login: string; updated: (d: Dr
   const [base, setBase] = createSignal(0);
   const canEdit = () => p.draft.state === "draft" || p.draft.state === "confirmed";
   const multiDisplay = () => (p.draft.rooms ?? []).length > 1;
+  onCleanup(() => p.onEditing(false));
 
   function openEditor() {
     setMessage("");
@@ -36,6 +37,7 @@ export default function Guests(p: { draft: Draft; login: string; updated: (d: Dr
     if (!initial.length) initial.push({ name: "", kana: "", room: 0 });
     setRows(initial);
     setEditing(true);
+    p.onEditing(true);
   }
   function change(row: Row, key: "name" | "kana", value: string) {
     const i = rows.indexOf(row);
@@ -80,12 +82,14 @@ export default function Guests(p: { draft: Draft; login: string; updated: (d: Dr
       if (res.status === 409) {
         p.updated(await res.json());
         setEditing(false);
+        p.onEditing(false);
         return setMessage("別の担当者が更新しました。最新の宿泊者名を確認してから、必要なら再度編集してください。");
       }
       if (res.status === 422) return setMessage("保存できません。予約の状態（下書き・確定のみ編集可）と、氏名・フリガナ（各100文字・30名まで）、同じ方を複数の部屋に登録していないか、部屋の定員を確認してください");
       if (!res.ok) throw new Error();
       p.updated(await res.json());
       setEditing(false);
+      p.onEditing(false);
     } catch {
       setMessage("保存結果が不明です。再読み込みして宿泊者名を確認してください。");
     } finally {
@@ -121,7 +125,7 @@ export default function Guests(p: { draft: Draft; login: string; updated: (d: Dr
               <Show when={editRooms().length <= 1}>
                 <button type="button" onClick={() => addRow(editRooms()[0]?.id ?? 0)}>＋ 宿泊者を追加</button>
               </Show>
-              <button type="button" onClick={() => { setEditing(false); setMessage(""); }}>キャンセル</button>
+              <button type="button" onClick={() => { setEditing(false); p.onEditing(false); setMessage(""); }}>キャンセル</button>
               <button class="btn-primary">宿泊者名を保存</button>
             </nav>
           </fieldset>

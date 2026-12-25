@@ -5,7 +5,7 @@ type Room = {
   area: number | null; beds: string; equipment: string; available_from: string | null; available_until: string | null;
   needs_cleaning: boolean;
 };
-type Block = { block_id: number | null; kind?: "block" | "stay"; starts_on: string; ends_on: string; reason: string; booker_name?: string | null; reservation_no?: string | null; reservation_state?: string | null };
+type Block = { block_id: number | null; kind?: "block" | "stay"; starts_on: string; ends_on: string; reason: string; booker_name?: string | null; reservation_no?: string | null; reservation_state?: string | null; past?: boolean; guests?: string };
 type Row = Room & Block;
 const today = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date());
 const label = new Intl.DateTimeFormat("ja-JP", { month: "numeric", day: "numeric", weekday: "short", timeZone: "UTC" });
@@ -97,7 +97,7 @@ export default function Rooms(p: { login: string; admin: boolean; expired(): voi
       <header><h2>客室表 <small>{rooms().length}室</small></h2>
         <Show when={p.admin}><button onClick={() => show()}>＋ 客室登録</button></Show>
       </header>
-      <p>確定・宿泊中の客室割当と休止を表示しています。「休止なし」は販売可能な空室を意味しません。清掃待ちの部屋は清掃完了を記録するまでチェックインできません。</p>
+      <p>確定・宿泊中の客室割当と休止を表示しています。「休止なし」は販売可能な空室を意味しません。清掃待ちの部屋は清掃完了を記録するまでチェックインできません。退室済みの宿泊は「宿泊済」と表示します。</p>
       <nav aria-label="表示期間">
         <button onClick={() => void load(add(start(), -7))}>前の7日</button>
         <input aria-label="表示開始日" type="date" min="0001-01-01" max="9999-12-25" value={start()}
@@ -117,7 +117,7 @@ export default function Rooms(p: { login: string; admin: boolean; expired(): voi
             const periods = rows().filter(r => r.id === room.id && r.block_id);
             return <tr><th scope="row"><strong>{room.number}</strong> {room.floor}
               <small>{room.room_type} · {room.capacity}名</small>
-              <For each={periods.filter(b => b.reservation_state === "staying" && b.ends_on <= today())}>{b =>
+              <For each={periods.filter(b => !b.past && b.reservation_state === "staying" && b.ends_on <= today())}>{b =>
                 <span class="mt-1 block text-xs text-rose-700">{b.ends_on < today() ? "出発日超過" : "本日出発"}・未チェックアウト {b.reservation_no}</span>}
               </For>
               <Show when={room.needs_cleaning}>
@@ -125,13 +125,15 @@ export default function Rooms(p: { login: string; admin: boolean; expired(): voi
                   <button class="ml-auto" aria-label={`${room.number} 清掃完了を記録`} onClick={() => void markCleaned(room)}>清掃完了</button></span>
               </Show></th>
               <For each={days()}>{day => {
-                const period = periods.find(b => b.starts_on <= day && day < b.ends_on);
+                const overlaps = (b: Block) => b.starts_on <= day && day < b.ends_on;
+                const period = periods.find(b => !b.past && overlaps(b)) ?? periods.find(b => b.past && overlaps(b));
+                const past = !!period?.past;
                 const stay = period?.kind === "stay";
-                const text = stay ? (period!.reservation_state === "staying" ? "宿泊中" : "到着予定") : period ? "休止" : null;
+                const text = past ? "宿泊済" : stay ? (period!.reservation_state === "staying" ? "宿泊中" : "到着予定") : period ? "休止" : null;
                 const outside = (room.available_from && day < room.available_from) || (room.available_until && day >= room.available_until);
-                return <td><button classList={{blocked: period?.kind === "block", occupied: stay}}
+                return <td><button classList={{blocked: !past && period?.kind === "block", occupied: !past && stay, "text-stone-500": past}}
                   aria-label={`${room.number} ${day} ${text ?? (outside ? "利用期間外" : "休止なし")}`}
-                  onClick={() => show({room, day, block: period})}>{text ?? (outside ? "期間外" : "休止なし")}
+                  onClick={() => show({room, day, block: period && !past ? period : undefined})}>{text ?? (outside ? "期間外" : "休止なし")}
                   <Show when={period}><small>{stay ? `${period!.booker_name ?? ""}${period!.reservation_no ?? ""}` : period!.reason}</small></Show>
                 </button></td>;
               }}</For>
@@ -164,7 +166,15 @@ export default function Rooms(p: { login: string; admin: boolean; expired(): voi
             <p>{room.room_type} · 定員{room.capacity}名 {room.area ? `· ${room.area}㎡` : ""}</p>
             <p>{room.beds} {room.equipment}</p>
             <p>利用開始：{room.available_from ?? "制限なし"} ／ 終了（当日を除く）：{room.available_until ?? "制限なし"}</p>
-            <Show when={block} fallback={
+            <For each={rows().filter(r => r.id === room.id && r.block_id && r.kind === "stay" && r.starts_on <= day && day < r.ends_on)}>{b =>
+              <p class="stay-info">{b.reservation_no} · {b.booker_name}様<br />
+                {b.starts_on} 〜 {b.ends_on}（{b.past ? "宿泊済" : b.reservation_state === "staying" ? "宿泊中" : "到着予定"}）<Show when={b.guests}><br />宿泊者：{b.guests}</Show></p>
+            }</For>
+            <Show when={block}>{b => <Show when={b().kind === "block"}>
+              <p class="conflict">{b().starts_on} から休止 ／ {b().ends_on} 再開<br />{b().reason}</p>
+              <Show when={p.admin}><button>この休止を全期間解除</button></Show>
+            </Show>}</Show>
+            <Show when={!block}>
               <Show when={p.admin && (!room.available_from || day >= room.available_from) && (!room.available_until || day < room.available_until)}>
                 <div class="grid">
                   <label>休止開始日<input type="date" name="starts_on" value={day} required /></label>
@@ -173,13 +183,7 @@ export default function Rooms(p: { login: string; admin: boolean; expired(): voi
                   <button>期間を指定して休止</button>
                 </div>
               </Show>
-            }>{b => <Show when={b().kind === "stay"} fallback={<>
-              <p class="conflict">{b().starts_on} から休止 ／ {b().ends_on} 再開<br />{b().reason}</p>
-              <Show when={p.admin}><button>この休止を全期間解除</button></Show>
-            </>}>
-              <p class="stay-info">{b().reservation_no} · {b().booker_name}様<br />
-                {b().starts_on} 〜 {b().ends_on}（{b().reservation_state === "staying" ? "宿泊中" : "到着予定"}）</p>
-            </Show>}</Show>
+            </Show>
           </>}</Show>
           <Show when={error()}><p role="alert">{error()}</p></Show>
         </fieldset>

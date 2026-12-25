@@ -8,16 +8,32 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10);
 -- name: RoomWeek :many
 SELECT r.id, r.number, r.floor, r.room_type, r.capacity, r.area, r.beds, r.equipment,
        r.available_from, r.available_until,
-       p.id AS block_id, p.kind, p.starts_on, p.ends_on, p.reason,
+       p.id AS block_id, p.kind,
+       -- Show by the dates actually stayed.
+       GREATEST(p.starts_on, res.actual_check_in)::date AS starts_on,
+       CASE WHEN p.released_at IS NOT NULL
+            THEN GREATEST((p.vacated_at AT TIME ZONE 'Asia/Tokyo')::date,
+                  GREATEST(p.starts_on, res.actual_check_in) + 1)
+            ELSE p.ends_on END::date AS ends_on,
+       p.reason,
        res.booker_name, res.reservation_no, res.state AS reservation_state,
-       EXISTS (SELECT 1 FROM room_periods c WHERE c.room_id = r.id AND c.vacated_at IS NOT NULL AND c.cleaned_at IS NULL) AS needs_cleaning
-FROM rooms r LEFT JOIN room_periods p ON p.room_id=r.id AND p.released_at IS NULL
-    AND p.starts_on < sqlc.arg(week_start)::date + 7
-    AND (p.ends_on > sqlc.arg(week_start)::date
-      -- guests past their departure date who have not checked out still occupy the room
-      OR EXISTS (SELECT 1 FROM reservations s WHERE s.id = p.reservation_id AND s.state = 'staying'))
+       EXISTS (SELECT 1 FROM room_periods c WHERE c.room_id = r.id AND c.vacated_at IS NOT NULL AND c.cleaned_at IS NULL) AS needs_cleaning,
+       (p.released_at IS NOT NULL)::boolean AS past,
+       COALESCE((SELECT string_agg(g.name, '、' ORDER BY g.id) FROM reservation_guests g
+                 WHERE g.reservation_room_id = p.reservation_room_id), '')::text AS guests
+FROM rooms r LEFT JOIN room_periods p ON p.room_id=r.id AND (
+    (p.released_at IS NULL
+      AND GREATEST(p.starts_on, (SELECT s.actual_check_in FROM reservations s WHERE s.id = p.reservation_id)) < sqlc.arg(week_start)::date + 7
+      AND (p.ends_on > sqlc.arg(week_start)::date
+        -- guests past their departure date who have not checked out still occupy the room
+        OR EXISTS (SELECT 1 FROM reservations s WHERE s.id = p.reservation_id AND s.state = 'staying')))
+    OR (p.kind = 'stay' AND p.released_at IS NOT NULL AND p.vacated_at IS NOT NULL
+      AND GREATEST((p.vacated_at AT TIME ZONE 'Asia/Tokyo')::date,
+            GREATEST(p.starts_on, (SELECT s.actual_check_in FROM reservations s WHERE s.id = p.reservation_id)) + 1) > sqlc.arg(week_start)::date
+      AND GREATEST(p.starts_on, (SELECT s.actual_check_in FROM reservations s WHERE s.id = p.reservation_id)) < sqlc.arg(week_start)::date + 7)
+  )
 LEFT JOIN reservations res ON res.id=p.reservation_id
-ORDER BY length(r.number), r.number, p.starts_on;
+ORDER BY length(r.number), r.number, p.starts_on, (p.released_at IS NOT NULL);
 
 -- name: BlockRoom :execrows
 INSERT INTO room_periods (room_id, starts_on, ends_on, reason, created_by)

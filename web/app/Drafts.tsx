@@ -1,7 +1,8 @@
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { choices, Detail, DraftForm, type Draft } from "./DraftForm";
 import StayActions, { stateLabel } from "./StayActions";
 import Guests from "./Guests";
+import History from "./History";
 
 type Row = Pick<Draft, "id" | "reservation_no" | "booker_name" | "booker_kana" | "check_in" | "check_out" | "adults" | "children">
   & { room_type: string; room_count: number; total: number; state: string; version: number; parking: string; breakfast: string; dinner: string; updated_at: string };
@@ -11,6 +12,9 @@ export default function Drafts(p: { login: string; expired: () => void }) {
   const [rows, setRows] = createSignal<Row[]>([]);
   const [draft, setDraft] = createSignal<Draft>();
   const [editing, setEditing] = createSignal(false);
+  const [guestEditing, setGuestEditing] = createSignal(false);
+  const [pending, setPending] = createSignal<string>();
+  const dirty = () => editing() || guestEditing();
   const [latest, setLatest] = createSignal<Draft>();
   const [offset, setOffset] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
@@ -76,13 +80,32 @@ export default function Drafts(p: { login: string; expired: () => void }) {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
-  const startNew = () => {
-    if (busy() || editing() && !confirm("未保存の入力を破棄して新規予約を作成しますか？")) return;
-    open(undefined, false);
-    queueMicrotask(() => open(undefined, true));
+  const startNew = (e: Event) => {
+    if (dirty() && !confirm("未保存の入力を破棄して新規予約を作成しますか？")) {
+      e.preventDefault();
+      return;
+    }
+    setPending("new");
   };
-  onMount(() => { void list(); window.addEventListener("frontdesk:new", startNew); });
-  onCleanup(() => window.removeEventListener("frontdesk:new", startNew));
+  const openById = (e: Event) => {
+    const id = (e as CustomEvent<string>).detail;
+    if (dirty() && !confirm("未保存の入力を破棄してこの予約を開きますか？")) {
+      e.preventDefault();
+      return;
+    }
+    setPending(id);
+  };
+  createEffect(() => {
+    const id = pending();
+    if (!id || busy()) return;
+    setPending(undefined);
+    if (id === "new") {
+      open(undefined, false);
+      queueMicrotask(() => open(undefined, true));
+    } else void request(`/${id}`, "GET", async res => open(await res.json()));
+  });
+  onMount(() => { void list(); window.addEventListener("frontdesk:new", startNew); window.addEventListener("frontdesk:open", openById); });
+  onCleanup(() => { window.removeEventListener("frontdesk:new", startNew); window.removeEventListener("frontdesk:open", openById); });
   return (
     <fieldset disabled={busy()} aria-busy={busy()}>
       <Show when={error()}><p role="alert">{error()}</p></Show>
@@ -143,18 +166,29 @@ export default function Drafts(p: { login: string; expired: () => void }) {
       <Show when={draft() || editing()}>
         <header><h2>{draft() ? `${draft()!.reservation_no} · ${stateLabel[(latest() ?? draft()!).state]}` : "新規予約"}</h2>
           <button onClick={() => {
-            if (!editing() || confirm("未保存の入力を破棄して一覧に戻りますか？")) void list(offset());
+            if (!dirty() || confirm("未保存の入力を破棄して一覧に戻りますか？")) void list(offset());
           }}>一覧へ</button>
         </header>
         <Show when={editing()} fallback={
-          <Show when={draft()}>{d => <>
-            <Detail draft={d()} />
-            <StayActions draft={d()} login={p.login} expired={p.expired} updated={updated} />
-            <Guests draft={d()} login={p.login} expired={p.expired} updated={updated} />
-            <nav class="mt-3"><Show when={["draft", "confirmed", "staying"].includes(d().state)}><button onClick={() => open(d(), true)}>編集</button></Show>
-              <button onClick={() => void download(d())}>Excel出力（架空様式）</button></nav>
-            <Show when={d().state !== "draft"}><button onClick={() => void list(offset())}>一覧へ戻る</button></Show>
-          </>}</Show>
+          <Show when={draft()?.id} keyed>{id => {
+            const d = () => draft()!;
+            return <>
+              <Detail draft={d()} />
+              <fieldset disabled={guestEditing()}>
+                <Show when={guestEditing()}><p class="text-xs text-stone-500">宿泊者名を保存またはキャンセルすると、予約の操作ができます。</p></Show>
+                <StayActions draft={d()} login={p.login} expired={p.expired} updated={updated} />
+              </fieldset>
+              <Guests draft={d()} login={p.login} expired={p.expired} updated={updated} onEditing={setGuestEditing} />
+              <History id={id} version={d().version} login={p.login} expired={p.expired} />
+              <nav class="mt-3"><Show when={["draft", "confirmed", "staying"].includes(d().state)}><button onClick={() => {
+                if (!dirty() || confirm("未保存の入力を破棄して編集しますか？")) open(d(), true);
+              }}>編集</button></Show>
+                <button onClick={() => void download(d())}>Excel出力（架空様式）</button></nav>
+              <Show when={d().state !== "draft"}><button onClick={() => {
+                if (!dirty() || confirm("未保存の入力を破棄して一覧に戻りますか？")) void list(offset());
+              }}>一覧へ戻る</button></Show>
+            </>;
+          }}</Show>
         }>
           <DraftForm initial={draft()} latest={latest()} issues={issues()} save={save} reopen={open} />
         </Show>

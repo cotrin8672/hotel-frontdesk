@@ -719,7 +719,7 @@ func TestPostgresRoomMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mustGoose("up")
+	mustGoose("up-to", "9")
 
 	for _, tc := range []struct {
 		name string
@@ -763,7 +763,7 @@ func TestPostgresRoomMigration(t *testing.T) {
 		t.Fatalf("migration block reservation_room_id=%v want NULL", blockRoomID)
 	}
 
-	mustGoose("down")
+	mustGoose("down-to", "8")
 	for _, tc := range []struct {
 		name string
 		id   pgtype.UUID
@@ -787,12 +787,18 @@ func TestPostgresRoomMigration(t *testing.T) {
 		t.Fatalf("down guest reservation_id=%v want %v", guestReservationID, confirmedID)
 	}
 
-	mustGoose("up")
-	if _, err := isolated.Exec(ctx, `INSERT INTO reservation_rooms(reservation_id,room_type) VALUES($1,'移行室')`, draftID); err != nil {
+	mustGoose("up-to", "9")
+	var draftFirstRR, draftSecondRR int64
+	if err := isolated.QueryRow(ctx, `SELECT id FROM reservation_rooms WHERE reservation_id=$1`, draftID).Scan(&draftFirstRR); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := goose("down"); err == nil {
-		t.Fatalf("goose down with two-room reservation succeeded, want failure\n%s", out)
+	if err := isolated.QueryRow(ctx, `INSERT INTO reservation_rooms(reservation_id,room_type) VALUES($1,'移行室') RETURNING id`, draftID).Scan(&draftSecondRR); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := goose("down-to", "8"); err == nil {
+		t.Fatalf("goose down-to 8 with two-room reservation succeeded, want failure\n%s", out)
+	} else if !strings.Contains(out, "has reservations with multiple rooms") {
+		t.Fatalf("goose down-to 8 output missing 00009 exception message, got:\n%s", out)
 	}
 	var draftRooms int
 	if err := isolated.QueryRow(ctx, `SELECT count(*) FROM reservation_rooms WHERE reservation_id=$1`, draftID).Scan(&draftRooms); err != nil {
@@ -800,5 +806,63 @@ func TestPostgresRoomMigration(t *testing.T) {
 	}
 	if draftRooms != 2 {
 		t.Fatalf("reservation_rooms after failed down: draft rooms=%d want 2", draftRooms)
+	}
+
+	mustGoose("up")
+	if _, err := isolated.Exec(ctx, `UPDATE reservation_rooms SET removed_at=now() WHERE id=$1`, draftSecondRR); err != nil {
+		t.Fatal(err)
+	}
+	mustGoose("down-to", "9")
+	var removedDraft int
+	if err := isolated.QueryRow(ctx, `SELECT count(*) FROM reservation_rooms WHERE id=$1`, draftSecondRR).Scan(&removedDraft); err != nil {
+		t.Fatalf("removed draft room after down-to 9: %v", err)
+	}
+	if removedDraft != 0 {
+		t.Fatalf("removed draft room without stay history after down-to 9 count=%d want 0", removedDraft)
+	}
+	var firstDraft int
+	if err := isolated.QueryRow(ctx, `SELECT count(*) FROM reservation_rooms WHERE id=$1`, draftFirstRR).Scan(&firstDraft); err != nil {
+		t.Fatalf("first draft room after down-to 9: %v", err)
+	}
+	if firstDraft != 1 {
+		t.Fatalf("first draft room after down-to 9 count=%d want 1", firstDraft)
+	}
+	if err := isolated.QueryRow(ctx, `SELECT count(*) FROM reservation_rooms WHERE reservation_id=$1`, draftID).Scan(&draftRooms); err != nil {
+		t.Fatal(err)
+	}
+	if draftRooms != 1 {
+		t.Fatalf("draft rooms after down-to 9=%d want 1", draftRooms)
+	}
+
+	mustGoose("up")
+	var removedRoomB int64
+	if err := isolated.QueryRow(ctx, `INSERT INTO reservation_rooms(reservation_id,room_type,removed_at)
+		VALUES($1,'移行室',now()) RETURNING id`, confirmedID).Scan(&removedRoomB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := isolated.Exec(ctx, `INSERT INTO room_periods
+		(room_id,kind,reservation_id,reservation_room_id,starts_on,ends_on,reason,created_by,released_at,released_by)
+		VALUES($1,'stay',$2,$3,'2027-03-01','2027-03-02','割当',$4,now(),$4)`,
+		roomB, confirmedID, removedRoomB, staffID); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := goose("down-to", "9"); err == nil {
+		t.Fatalf("goose down-to 9 with released stay history succeeded, want failure\n%s", out)
+	} else if !strings.Contains(out, "cannot roll back") {
+		t.Fatalf("goose down-to 9 output missing cannot roll back message, got:\n%s", out)
+	}
+	var removedB int
+	if err := isolated.QueryRow(ctx, `SELECT count(*) FROM reservation_rooms WHERE id=$1`, removedRoomB).Scan(&removedB); err != nil {
+		t.Fatalf("removed room after failed down-to 9: %v", err)
+	}
+	if removedB != 1 {
+		t.Fatalf("removed room with stay history after failed down-to 9 count=%d want 1", removedB)
+	}
+	var releasedPeriods int
+	if err := isolated.QueryRow(ctx, `SELECT count(*) FROM room_periods WHERE reservation_id=$1 AND reservation_room_id=$2 AND released_at IS NOT NULL`, confirmedID, removedRoomB).Scan(&releasedPeriods); err != nil {
+		t.Fatalf("released period after failed down-to 9: %v", err)
+	}
+	if releasedPeriods != 1 {
+		t.Fatalf("released room_periods after failed down-to 9 count=%d want 1", releasedPeriods)
 	}
 }

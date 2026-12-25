@@ -9,13 +9,13 @@ UPDATE reservations SET booker_name=$1, booker_kana=$2, phone=$3, email=$4, chec
     adults=$7, children=$8, notes=$9, arrival_time=$10, parking=$11, breakfast=$12,
     dinner=$13, parking_count=$14, breakfast_count=$15, dinner_count=$16,
     version=reservations.version+1, updated_at=now()
-WHERE reservations.id=sqlc.arg(id) AND reservations.version=sqlc.arg(version) AND state='draft'
+WHERE reservations.id=sqlc.arg(id) AND reservations.version=sqlc.arg(version) AND state IN ('draft','confirmed','staying')
 RETURNING *;
 
 -- name: ListDrafts :many
 SELECT id, reservation_no, booker_name, booker_kana, check_in, check_out, adults, children,
-       COALESCE((SELECT string_agg(DISTINCT rr.room_type, '、') FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id AND rr.room_type <> ''), '')::text AS room_type,
-       (SELECT count(*) FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id)::int AS room_count,
+       COALESCE((SELECT string_agg(DISTINCT rr.room_type, '、') FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id AND rr.room_type <> '' AND rr.removed_at IS NULL), '')::text AS room_type,
+       (SELECT count(*) FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id AND rr.removed_at IS NULL)::int AS room_count,
        parking, breakfast, dinner, updated_at, state, count(*) OVER() AS total
 FROM reservations WHERE state = 'draft'
 AND (sqlc.narg(date_from)::date IS NULL OR check_in >= sqlc.narg(date_from))
@@ -50,8 +50,8 @@ VALUES (sqlc.arg(reservation_id), sqlc.arg(version), sqlc.arg(staff_id),
 
 -- name: ListReservations :many
 SELECT id, reservation_no, booker_name, booker_kana, state, check_in, check_out, adults, children,
-       COALESCE((SELECT string_agg(DISTINCT rr.room_type, '、') FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id AND rr.room_type <> ''), '')::text AS room_type,
-       (SELECT count(*) FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id)::int AS room_count,
+       COALESCE((SELECT string_agg(DISTINCT rr.room_type, '、') FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id AND rr.room_type <> '' AND rr.removed_at IS NULL), '')::text AS room_type,
+       (SELECT count(*) FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id AND rr.removed_at IS NULL)::int AS room_count,
        parking, breakfast, dinner, updated_at, version, count(*) OVER() AS total
 FROM reservations
 WHERE (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state))
@@ -81,13 +81,13 @@ SELECT rr.id, rr.room_type, p.id AS stay_id, p.room_id, r.number, r.room_type AS
 FROM reservation_rooms rr
 LEFT JOIN room_periods p ON p.reservation_room_id = rr.id AND p.kind = 'stay' AND p.released_at IS NULL
 LEFT JOIN rooms r ON r.id = p.room_id
-WHERE rr.reservation_id = $1 ORDER BY rr.id;
+WHERE rr.reservation_id = $1 AND rr.removed_at IS NULL ORDER BY rr.id;
 
 -- name: AddReservationRoom :exec
 INSERT INTO reservation_rooms (reservation_id, room_type) VALUES ($1, $2);
 
 -- name: SetReservationRoomType :execrows
-UPDATE reservation_rooms SET room_type = sqlc.arg(room_type) WHERE id = sqlc.arg(id) AND reservation_id = sqlc.arg(reservation_id);
+UPDATE reservation_rooms SET room_type = sqlc.arg(room_type) WHERE id = sqlc.arg(id) AND reservation_id = sqlc.arg(reservation_id) AND removed_at IS NULL;
 
--- name: DeleteReservationRoom :execrows
-DELETE FROM reservation_rooms WHERE id = sqlc.arg(id) AND reservation_id = sqlc.arg(reservation_id);
+-- name: RemoveReservationRoom :execrows
+UPDATE reservation_rooms SET removed_at = now() WHERE id = sqlc.arg(id) AND reservation_id = sqlc.arg(reservation_id) AND removed_at IS NULL;

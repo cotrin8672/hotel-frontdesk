@@ -234,7 +234,7 @@ func roomsProblem(before reservationView, rooms []roomInput) string {
 	return ""
 }
 
-func saveRooms(ctx context.Context, q *db.Queries, id pgtype.UUID, before []db.ListReservationRoomsRow, rooms []roomInput) error {
+func saveRooms(ctx context.Context, q *db.Queries, id pgtype.UUID, before []db.ListReservationRoomsRow, rooms []roomInput, actor db.CurrentStaffRow) error {
 	keep := map[int64]bool{}
 	for _, room := range rooms {
 		if room.ID != 0 {
@@ -243,7 +243,12 @@ func saveRooms(ctx context.Context, q *db.Queries, id pgtype.UUID, before []db.L
 	}
 	for _, room := range before {
 		if !keep[room.ID] {
-			if _, err := q.DeleteReservationRoom(ctx, db.DeleteReservationRoomParams{ID: room.ID, ReservationID: id}); err != nil {
+			if room.StayID.Valid {
+				if _, err := q.ReleaseStay(ctx, db.ReleaseStayParams{ID: room.StayID.Int64, Actor: actor.ID}); err != nil {
+					return err
+				}
+			}
+			if _, err := q.RemoveReservationRoom(ctx, db.RemoveReservationRoomParams{ID: room.ID, ReservationID: id}); err != nil {
 				return err
 			}
 		}
@@ -285,7 +290,7 @@ func createDraft(ctx context.Context, q *db.Queries, staff db.CurrentStaffRow, f
 	if err != nil {
 		return db.Reservation{}, nil, err
 	}
-	if err := saveRooms(ctx, q, created.ID, nil, rooms); err != nil {
+	if err := saveRooms(ctx, q, created.ID, nil, rooms, staff); err != nil {
 		return db.Reservation{}, nil, err
 	}
 	view, err := loadView(ctx, q, created)
@@ -303,11 +308,11 @@ func updateDraft(ctx context.Context, q *db.Queries, staff db.CurrentStaffRow, f
 	if err != nil {
 		return db.Reservation{}, nil, err
 	}
-	if current.State != "draft" {
-		return db.Reservation{}, nil, pgx.ErrNoRows
-	}
 	if current.Version != version {
 		return current, nil, errConflict
+	}
+	if current.State != "draft" && current.State != "confirmed" && current.State != "staying" {
+		return db.Reservation{}, nil, pgx.ErrNoRows
 	}
 	before, err := loadView(ctx, q, current)
 	if err != nil {
@@ -331,6 +336,11 @@ func updateDraft(ctx context.Context, q *db.Queries, staff db.CurrentStaffRow, f
 			}
 		}
 	}
+	if current.State != "draft" {
+		for k, v := range amendProblems(before, fields, rooms) {
+			problems[k] = v
+		}
+	}
 	if len(problems) != 0 {
 		return db.Reservation{}, problems, nil
 	}
@@ -348,15 +358,28 @@ func updateDraft(ctx context.Context, q *db.Queries, staff db.CurrentStaffRow, f
 		return db.Reservation{}, nil, err
 	}
 	if fields.Has("rooms") {
-		if err := saveRooms(ctx, q, id, before.Rooms, rooms); err != nil {
+		if err := saveRooms(ctx, q, id, before.Rooms, rooms, staff); err != nil {
 			return db.Reservation{}, nil, err
+		}
+	}
+	if current.State != "draft" {
+		stayProblems, err := adjustStays(ctx, q, updated, staff)
+		if err != nil {
+			return db.Reservation{}, nil, err
+		}
+		if len(stayProblems) != 0 {
+			return db.Reservation{}, stayProblems, nil
 		}
 	}
 	view, err := loadView(ctx, q, updated)
 	if err != nil {
 		return db.Reservation{}, nil, err
 	}
-	if err := recordHistory(ctx, q, staff.ID, "下書き編集", &before, view); err != nil {
+	reason := "下書き編集"
+	if current.State != "draft" {
+		reason = "予約変更：" + strings.TrimSpace(fields.Get("reason"))
+	}
+	if err := recordHistory(ctx, q, staff.ID, reason, &before, view); err != nil {
 		return db.Reservation{}, nil, err
 	}
 	return updated, nil, nil
@@ -381,16 +404,20 @@ func saveDraft(ctx context.Context, pool *pgxpool.Pool, staff db.CurrentStaffRow
 		} else {
 			saved, problems, err = createDraft(ctx, q, staff, fields)
 		}
+		// Problems can surface after writes (e.g. stay adjustments), so roll back whenever any were reported.
+		if err == nil && len(problems) != 0 {
+			return errInvalidState
+		}
 		return err
 	})
+	if len(problems) != 0 {
+		return db.Reservation{}, problems, nil
+	}
 	if err != nil {
 		if errors.Is(err, errConflict) {
 			return saved, nil, errConflict
 		}
 		return db.Reservation{}, nil, err
-	}
-	if len(problems) != 0 {
-		return db.Reservation{}, problems, nil
 	}
 	return saved, nil, nil
 }

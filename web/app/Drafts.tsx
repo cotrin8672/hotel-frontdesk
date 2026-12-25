@@ -39,7 +39,7 @@ export default function Drafts(p: { login: string; expired: () => void }) {
       if (res.status === 422) {
         const problems = await res.json();
         setIssues(problems);
-        setError(problems.from ?? problems.version ?? "入力内容を確認してください");
+        setError(problems.from ?? problems.version ?? problems.missing ?? "入力内容を確認してください");
       } else if (res.status === 409) {
         if (method === "PATCH") {
           setLatest(await res.json());
@@ -141,7 +141,7 @@ export default function Drafts(p: { login: string; expired: () => void }) {
         </nav>
       </div>
       <Show when={draft() || editing()}>
-        <header><h2>{draft() ? `${draft()!.reservation_no} · ${stateLabel[draft()!.state]}` : "新規予約"}</h2>
+        <header><h2>{draft() ? `${draft()!.reservation_no} · ${stateLabel[(latest() ?? draft()!).state]}` : "新規予約"}</h2>
           <button onClick={() => {
             if (!editing() || confirm("未保存の入力を破棄して一覧に戻りますか？")) void list(offset());
           }}>一覧へ</button>
@@ -151,7 +151,7 @@ export default function Drafts(p: { login: string; expired: () => void }) {
             <Detail draft={d()} />
             <StayActions draft={d()} login={p.login} expired={p.expired} updated={updated} />
             <Guests draft={d()} login={p.login} expired={p.expired} updated={updated} />
-            <nav class="mt-3"><Show when={d().state === "draft"}><button onClick={() => open(d(), true)}>編集</button></Show>
+            <nav class="mt-3"><Show when={["draft", "confirmed", "staying"].includes(d().state)}><button onClick={() => open(d(), true)}>編集</button></Show>
               <button onClick={() => void download(d())}>Excel出力（架空様式）</button></nav>
             <Show when={d().state !== "draft"}><button onClick={() => void list(offset())}>一覧へ戻る</button></Show>
           </>}</Show>

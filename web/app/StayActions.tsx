@@ -199,7 +199,7 @@ export default function StayActions(p: { draft: Draft; login: string; updated: (
           <button class="btn-primary" disabled={d().missing.length > 0} title={d().missing.length ? "不足項目を入力してから確定します" : ""} onClick={() => show("confirm")}>予約を確定</button>
         </Show>
         <Show when={d().state === "confirmed"}>
-          <button class="btn-primary" disabled={today() < String(d().check_in) || today() >= String(d().check_out) || !guestsReady()} title={today() < String(d().check_in) ? "到着日以降にチェックインできます" : today() >= String(d().check_out) ? "出発日を過ぎています。取消して作り直してください" : !guestsReady() ? (isMulti() ? "すべての部屋に宿泊者名を登録してからチェックインします" : "宿泊者名を登録してからチェックインします") : ""} onClick={() => void direct("checkin")}>チェックイン</button>
+          <button class="btn-primary" disabled={today() < String(d().check_in) || today() >= String(d().check_out) || !guestsReady()} title={today() < String(d().check_in) ? "到着日以降にチェックインできます" : today() >= String(d().check_out) ? "出発日を過ぎています。編集で日程を変更してください" : !guestsReady() ? (isMulti() ? "すべての部屋に宿泊者名を登録してからチェックインします" : "宿泊者名を登録してからチェックインします") : ""} onClick={() => void direct("checkin")}>チェックイン</button>
         </Show>
         <Show when={assigned().length > 0}>
           <For each={assigned()}>{r =>
@@ -215,7 +215,7 @@ export default function StayActions(p: { draft: Draft; login: string; updated: (
     <Show when={d().state === "staying"}>
       <nav><button class="btn-primary" onClick={() => void direct("checkout")}>チェックアウト</button>
         <For each={assigned()}>{r =>
-          <button disabled={today() >= String(d().check_out)} title={today() >= String(d().check_out) ? "出発日以降は移動できません" : ""}
+          <button disabled={today() >= String(d().check_out)} title={today() >= String(d().check_out) ? "出発日以降は移動できません。延泊する場合は編集で出発日を変更してください" : ""}
             onClick={() => show("move", r.id)}>{assigned().length === 1 ? "部屋移動" : `${r.number}を移動`}</button>
         }</For></nav>
     </Show>

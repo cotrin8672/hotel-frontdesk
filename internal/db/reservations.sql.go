@@ -125,23 +125,6 @@ func (q *Queries) DeleteGuests(ctx context.Context, reservationID pgtype.UUID) e
 	return err
 }
 
-const deleteReservationRoom = `-- name: DeleteReservationRoom :execrows
-DELETE FROM reservation_rooms WHERE id = $1 AND reservation_id = $2
-`
-
-type DeleteReservationRoomParams struct {
-	ID            int64       `json:"id"`
-	ReservationID pgtype.UUID `json:"reservation_id"`
-}
-
-func (q *Queries) DeleteReservationRoom(ctx context.Context, arg DeleteReservationRoomParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteReservationRoom, arg.ID, arg.ReservationID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const getDraft = `-- name: GetDraft :one
 SELECT id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out FROM reservations WHERE id = $1 AND state = 'draft'
 `
@@ -255,8 +238,8 @@ func (q *Queries) GetReservationForUpdate(ctx context.Context, id pgtype.UUID) (
 
 const listDrafts = `-- name: ListDrafts :many
 SELECT id, reservation_no, booker_name, booker_kana, check_in, check_out, adults, children,
-       COALESCE((SELECT string_agg(DISTINCT rr.room_type, '、') FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id AND rr.room_type <> ''), '')::text AS room_type,
-       (SELECT count(*) FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id)::int AS room_count,
+       COALESCE((SELECT string_agg(DISTINCT rr.room_type, '、') FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id AND rr.room_type <> '' AND rr.removed_at IS NULL), '')::text AS room_type,
+       (SELECT count(*) FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id AND rr.removed_at IS NULL)::int AS room_count,
        parking, breakfast, dinner, updated_at, state, count(*) OVER() AS total
 FROM reservations WHERE state = 'draft'
 AND ($1::date IS NULL OR check_in >= $1)
@@ -385,7 +368,7 @@ SELECT rr.id, rr.room_type, p.id AS stay_id, p.room_id, r.number, r.room_type AS
 FROM reservation_rooms rr
 LEFT JOIN room_periods p ON p.reservation_room_id = rr.id AND p.kind = 'stay' AND p.released_at IS NULL
 LEFT JOIN rooms r ON r.id = p.room_id
-WHERE rr.reservation_id = $1 ORDER BY rr.id
+WHERE rr.reservation_id = $1 AND rr.removed_at IS NULL ORDER BY rr.id
 `
 
 type ListReservationRoomsRow struct {
@@ -432,8 +415,8 @@ func (q *Queries) ListReservationRooms(ctx context.Context, reservationID pgtype
 
 const listReservations = `-- name: ListReservations :many
 SELECT id, reservation_no, booker_name, booker_kana, state, check_in, check_out, adults, children,
-       COALESCE((SELECT string_agg(DISTINCT rr.room_type, '、') FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id AND rr.room_type <> ''), '')::text AS room_type,
-       (SELECT count(*) FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id)::int AS room_count,
+       COALESCE((SELECT string_agg(DISTINCT rr.room_type, '、') FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id AND rr.room_type <> '' AND rr.removed_at IS NULL), '')::text AS room_type,
+       (SELECT count(*) FROM reservation_rooms rr WHERE rr.reservation_id = reservations.id AND rr.removed_at IS NULL)::int AS room_count,
        parking, breakfast, dinner, updated_at, version, count(*) OVER() AS total
 FROM reservations
 WHERE ($1::text IS NULL OR state = $1)
@@ -551,8 +534,25 @@ func (q *Queries) RecordHistory(ctx context.Context, arg RecordHistoryParams) er
 	return err
 }
 
+const removeReservationRoom = `-- name: RemoveReservationRoom :execrows
+UPDATE reservation_rooms SET removed_at = now() WHERE id = $1 AND reservation_id = $2 AND removed_at IS NULL
+`
+
+type RemoveReservationRoomParams struct {
+	ID            int64       `json:"id"`
+	ReservationID pgtype.UUID `json:"reservation_id"`
+}
+
+func (q *Queries) RemoveReservationRoom(ctx context.Context, arg RemoveReservationRoomParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removeReservationRoom, arg.ID, arg.ReservationID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setReservationRoomType = `-- name: SetReservationRoomType :execrows
-UPDATE reservation_rooms SET room_type = $1 WHERE id = $2 AND reservation_id = $3
+UPDATE reservation_rooms SET room_type = $1 WHERE id = $2 AND reservation_id = $3 AND removed_at IS NULL
 `
 
 type SetReservationRoomTypeParams struct {
@@ -626,7 +626,7 @@ UPDATE reservations SET booker_name=$1, booker_kana=$2, phone=$3, email=$4, chec
     adults=$7, children=$8, notes=$9, arrival_time=$10, parking=$11, breakfast=$12,
     dinner=$13, parking_count=$14, breakfast_count=$15, dinner_count=$16,
     version=reservations.version+1, updated_at=now()
-WHERE reservations.id=$17 AND reservations.version=$18 AND state='draft'
+WHERE reservations.id=$17 AND reservations.version=$18 AND state IN ('draft','confirmed','staying')
 RETURNING id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out
 `
 

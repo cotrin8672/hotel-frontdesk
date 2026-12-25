@@ -263,6 +263,23 @@ func (q *Queries) ReleaseRoom(ctx context.Context, arg ReleaseRoomParams) (int64
 	return result.RowsAffected(), nil
 }
 
+const releaseStay = `-- name: ReleaseStay :execrows
+UPDATE room_periods SET released_at = now(), released_by = $1::bigint WHERE id = $2 AND kind = 'stay' AND released_at IS NULL
+`
+
+type ReleaseStayParams struct {
+	Actor int64 `json:"actor"`
+	ID    int64 `json:"id"`
+}
+
+func (q *Queries) ReleaseStay(ctx context.Context, arg ReleaseStayParams) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseStay, arg.Actor, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const roomEntryBlocked = `-- name: RoomEntryBlocked :one
 SELECT EXISTS (
     SELECT 1 FROM room_periods p LEFT JOIN reservations res ON res.id = p.reservation_id
@@ -360,6 +377,24 @@ func (q *Queries) RoomWeek(ctx context.Context, weekStart pgtype.Date) ([]RoomWe
 		return nil, err
 	}
 	return items, nil
+}
+
+const setStayPeriod = `-- name: SetStayPeriod :execrows
+UPDATE room_periods SET starts_on = $1, ends_on = $2 WHERE id = $3 AND kind = 'stay' AND released_at IS NULL
+`
+
+type SetStayPeriodParams struct {
+	StartsOn pgtype.Date `json:"starts_on"`
+	EndsOn   pgtype.Date `json:"ends_on"`
+	ID       int64       `json:"id"`
+}
+
+func (q *Queries) SetStayPeriod(ctx context.Context, arg SetStayPeriodParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setStayPeriod, arg.StartsOn, arg.EndsOn, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const stayRoom = `-- name: StayRoom :one

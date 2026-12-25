@@ -54,9 +54,15 @@ export function DraftForm(p: {
 }) {
   const [form, set] = createStore<Record<string,string>>(Object.fromEntries(fields.map(([k,,t]) =>
     [k, String(p.initial?.[k] ?? (t === "choice" ? "UNKNOWN" : ""))])));
-  const initialRooms = p.initial?.rooms.map(r => ({ id: r.id, room_type: r.room_type }));
-  const [rooms, setRooms] = createStore<{ id?: number; room_type: string }[]>(initialRooms?.length ? initialRooms : [{ room_type: "" }]);
+  type Room = { id?: number; room_id: number | null; number: string | null; room_type: string };
+  const initialRooms = p.initial?.rooms.map(r => ({ id: r.id, room_id: r.room_id, number: r.number, room_type: r.room_type }));
+  const [rooms, setRooms] = createStore<Room[]>(initialRooms?.length ? initialRooms : [{ room_id: null, number: null, room_type: "" }]);
   const [reviewed, setReviewed] = createSignal(0);
+  const [reason, setReason] = createSignal("");
+  const stayingEditable = new Set<string>(["check_out", "parking", "parking_count", "breakfast", "breakfast_count", "dinner", "dinner_count", "notes"]);
+  const state = () => (p.latest ?? p.initial)?.state ?? "draft";
+  const editable = () => !p.latest || ["draft", "confirmed", "staying"].includes(p.latest.state);
+  const locked = (key: Key) => state() === "staying" && !stayingEditable.has(key);
   function change(key: Key, el: HTMLSelectElement) {
     const count = key + "_count";
     if (el.value !== "YES" && form[count]) {
@@ -68,48 +74,57 @@ export function DraftForm(p: {
     }
     set(key, el.value);
   }
-  const roomLabel = (i: number) => rooms.length > 1 ? `部屋${i + 1} 希望部屋タイプ` : "希望部屋タイプ";
+  const roomLabel = (i: number) => {
+    const num = rooms[i]?.number;
+    return rooms.length > 1 ? `部屋${i + 1}${num ? `（${num}）` : ""} 希望部屋タイプ` : `希望部屋タイプ${num ? `（${num}）` : ""}`;
+  };
   const guestSource = () => p.latest ?? p.initial;
   const roomHasGuests = (i: number) => {
     const id = rooms[i]?.id;
     return id != null && (guestSource()?.guests ?? []).some(g => g.reservation_room_id === id);
   };
-  const addRoom = () => setRooms(rooms.length, { room_type: "" });
+  const addRoom = () => setRooms(rooms.length, { room_id: null, number: null, room_type: "" });
   const removeRoom = (i: number) => setRooms(rooms.filter((_, j) => j !== i));
   const sameRooms = (latest: Draft) =>
     latest.rooms.length === rooms.length &&
-    latest.rooms.every((r, i) => r.id === rooms[i].id && r.room_type === rooms[i].room_type);
-  const roomSummary = (list: { room_type: string }[]) =>
-    `${list.map(r => r.room_type || "未定").join("、")}（${list.length}室）`;
+    latest.rooms.every((r, i) => r.id === rooms[i].id && r.room_id === rooms[i].room_id && r.room_type === rooms[i].room_type);
+  const roomSummary = (list: { room_type: string; number: string | null }[]) =>
+    `${list.map(r => `${r.room_type || "未定"}${r.number ? `・${r.number}` : ""}`).join("、")}（${list.length}室）`;
   const useLatestRooms = (list: ReservationRoom[]) =>
-    setRooms(list.map(r => ({ id: r.id, room_type: r.room_type })));
+    setRooms(list.map(r => ({ id: r.id, room_id: r.room_id, number: r.number, room_type: r.room_type })));
   return <form method="post" autocomplete="off" onSubmit={e => {
     e.preventDefault();
-    if (p.latest && reviewed() !== p.latest.version) return;
+    if (p.latest && (reviewed() !== p.latest.version || !editable())) return;
     const body = new URLSearchParams(form);
-    body.set("rooms", JSON.stringify(rooms.map(r =>
+    for (const [key] of fields) if (locked(key)) body.delete(key);
+    if (state() !== "staying") body.set("rooms", JSON.stringify(rooms.map(r =>
       r.id == null ? { room_type: r.room_type } : { id: r.id, room_type: r.room_type })));
+    if (state() !== "draft") body.set("reason", reason());
     if (p.initial) body.set("version", String(p.latest?.version ?? p.initial.version));
     p.save(body);
   }}>
     <Show when={p.latest} keyed>{latest =>
       <div class="conflict" role="alert">
         <strong>別の担当者が更新しました。まだ保存していません。</strong>
-        <p>差がある項目を確認してください。保存すると下のフォームの値が採用されます。</p>
-        <For each={fields}>{([key,label]) => {
-          const v = String(latest[key] ?? "");
-          return <Show when={v !== form[key]}>
-            <p>{label}：最新「{display(key,v)}」／入力中「{display(key,form[key])}」
-              <button type="button" onClick={() => set(key, v)}>最新値を使う</button></p>
-          </Show>;
-        }}</For>
-        <Show when={!sameRooms(latest)}>
-          <p>部屋：最新「{roomSummary(latest.rooms)}」／入力中「{roomSummary(rooms)}」
-            <button type="button" onClick={() => useLatestRooms(latest.rooms)}>最新値を使う</button></p>
+        <Show when={["draft", "confirmed", "staying"].includes(latest.state)} fallback={<p>この予約は編集できない状態になりました</p>}>
+          <p>差がある項目を確認してください。保存すると下のフォームの値が採用されます。</p>
+          <For each={fields}>{([key,label]) => {
+            const v = String(latest[key] ?? "");
+            return <Show when={v !== form[key]}>
+              <p>{label}：最新「{display(key,v)}」／入力中「{display(key,form[key])}」{locked(key) ? "（宿泊中のため、この入力は保存されません）" : ""}
+                <button type="button" onClick={() => set(key, v)}>最新値を使う</button></p>
+            </Show>;
+          }}</For>
+          <Show when={!sameRooms(latest)}>
+            <p>部屋：最新「{roomSummary(latest.rooms)}」／入力中「{roomSummary(rooms)}」{state() === "staying" ? "（宿泊中のため、この入力は保存されません）" : ""}
+              <button type="button" onClick={() => useLatestRooms(latest.rooms)}>最新値を使う</button></p>
+          </Show>
         </Show>
         <button type="button" onClick={() => p.reopen(latest)}>入力を破棄して最新版を開く</button>
-        <label><input type="checkbox" checked={reviewed() === latest.version}
-          onChange={e => setReviewed(e.currentTarget.checked ? latest.version : 0)} />差分を確認しました</label>
+        <Show when={["draft", "confirmed", "staying"].includes(latest.state)}>
+          <label><input type="checkbox" checked={reviewed() === latest.version}
+            onChange={e => setReviewed(e.currentTarget.checked ? latest.version : 0)} />差分を確認しました</label>
+        </Show>
       </div>}
     </Show>
     <div class="panels">
@@ -118,11 +133,11 @@ export function DraftForm(p: {
       <div class="grid">
       <For each={group.items}>{([key,label,type]) =>
         <label classList={{ wide: key === "notes" }}>{label}
-          {type === "choice" ? <select aria-label={label} value={form[key]} onChange={e => change(key,e.currentTarget)}>
+          {type === "choice" ? <select aria-label={label} value={form[key]} disabled={locked(key)} onChange={e => change(key,e.currentTarget)}>
             <For each={Object.entries(choices)}>{([v,l]) => <option value={v}>{l}</option>}</For>
-          </select> : type === "textarea" ? <textarea rows={6} maxlength={2000} value={form[key]} onInput={e => set(key,e.currentTarget.value)} />
+          </select> : type === "textarea" ? <textarea rows={6} maxlength={2000} value={form[key]} disabled={locked(key)} onInput={e => set(key,e.currentTarget.value)} />
           : <input type={type} value={form[key]} min={type === "number" ? (key.endsWith("_count") ? 1 : 0) : undefined}
-              disabled={key.endsWith("_count") && form[key.split("_")[0]] !== "YES" && !form[key]}
+              disabled={locked(key) || (key.endsWith("_count") && form[key.split("_")[0]] !== "YES" && !form[key])}
               onInput={e => set(key,e.currentTarget.value)} />}
           <Show when={p.issues[key]}><span role="alert">{p.issues[key]}</span></Show>
         </label>}
@@ -131,21 +146,37 @@ export function DraftForm(p: {
         <For each={rooms}>{(room, i) =>
           <div classList={{ wide: rooms.length > 1, "flex items-end gap-2": rooms.length > 1 }}>
             <label classList={{ "flex-1": rooms.length > 1 }}>{roomLabel(i())}
-              <input type="text" maxlength={100} value={room.room_type} onInput={e => setRooms(i(), "room_type", e.currentTarget.value)} />
+              <input type="text" maxlength={100} value={room.room_type} disabled={state() === "staying"} onInput={e => setRooms(i(), "room_type", e.currentTarget.value)} />
             </label>
-            <Show when={rooms.length > 1}>
-              <button class="shrink-0" type="button" aria-label={`部屋${i() + 1} この部屋を削除`} disabled={roomHasGuests(i())} title={roomHasGuests(i()) ? "宿泊者名を消してから削除できます" : ""} onClick={() => removeRoom(i())}>この部屋を削除</button>
+            <Show when={state() !== "staying" && rooms.length > 1}>
+              <button class="shrink-0" type="button" aria-label={`部屋${i() + 1}${rooms[i()]?.number ? `（${rooms[i()].number}）` : ""} この部屋を削除`} disabled={roomHasGuests(i())} title={roomHasGuests(i()) ? "宿泊者名を消してから削除できます" : ""} onClick={() => removeRoom(i())}>この部屋を削除</button>
             </Show>
           </div>
         }</For>
-        <button type="button" disabled={rooms.length >= 30} onClick={addRoom}>＋ 部屋を追加</button>
+        <Show when={state() !== "staying"}>
+          <button type="button" disabled={rooms.length >= 30} onClick={addRoom}>＋ 部屋を追加</button>
+        </Show>
+        <Show when={state() === "confirmed"}>
+          <p class="text-xs text-stone-500">追加した部屋には、希望タイプの空室を自動で割り当てます（あとで移動できます）</p>
+        </Show>
         <Show when={p.issues.rooms}><span role="alert">{p.issues.rooms}</span></Show>
       </Show>
       </div>
     </article>}</For>
     </div>
-    <footer>下書きでは客室を確保しません。離席前に保存してください（15分で自動ログアウト）。
-      <button class="btn-primary" disabled={!!p.latest && reviewed() !== p.latest.version}>{p.initial ? "変更を保存" : "下書き保存"}</button>
+    <Show when={state() !== "draft"}>
+      <label>変更理由（履歴に残ります）
+        <input type="text" required maxlength={200} value={reason()} onInput={e => setReason(e.currentTarget.value)} />
+        <Show when={p.issues.reason}><span role="alert">{p.issues.reason}</span></Show>
+      </label>
+    </Show>
+    <footer>
+      <Show when={state() === "draft"} fallback={
+        <>変更は保存時に確定します。部屋が空いていない日程には変更できません。
+          <Show when={state() === "staying"}>出発日・食事・駐車場・備考だけ変更できます。</Show>
+        </>
+      }>下書きでは客室を確保しません。離席前に保存してください（15分で自動ログアウト）。</Show>
+      <button class="btn-primary" disabled={!!p.latest && (reviewed() !== p.latest.version || !editable())}>{p.initial ? "変更を保存" : "下書き保存"}</button>
     </footer>
   </form>;
 }

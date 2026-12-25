@@ -78,3 +78,9 @@ SELECT EXISTS (
 -- name: MarkRoomCleaned :execrows
 UPDATE room_periods SET cleaned_at = now(), cleaned_by = sqlc.arg(actor)::bigint
 WHERE room_id = sqlc.arg(room_id) AND vacated_at IS NOT NULL AND cleaned_at IS NULL;
+
+-- name: SetStayPeriod :execrows
+UPDATE room_periods SET starts_on = sqlc.arg(starts_on), ends_on = sqlc.arg(ends_on) WHERE id = sqlc.arg(id) AND kind = 'stay' AND released_at IS NULL;
+
+-- name: ReleaseStay :execrows
+UPDATE room_periods SET released_at = now(), released_by = sqlc.arg(actor)::bigint WHERE id = sqlc.arg(id) AND kind = 'stay' AND released_at IS NULL;

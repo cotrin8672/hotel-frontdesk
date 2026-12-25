@@ -101,6 +101,7 @@ func TestPostgresAuth(t *testing.T) {
 	t.Run("rooms", func(t *testing.T) { checkRooms(t, isolated, client, s.URL, hash, password) })
 	t.Run("lifecycle", func(t *testing.T) { checkLifecycle(t, isolated, client, s.URL) })
 	t.Run("multiroom", func(t *testing.T) { checkMultiRoom(t, isolated, client, s.URL) })
+	t.Run("amend", func(t *testing.T) { checkAmend(t, isolated, client, s.URL) })
 	t.Run("accounts", func(t *testing.T) { checkAccounts(t, isolated, hash, password) })
 	request("logout", "", "", 204)
 	client.Jar.SetCookies(login.Request.URL, []*http.Cookie{c})

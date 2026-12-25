@@ -34,6 +34,8 @@ type Reservation struct {
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 	ActualCheckIn  pgtype.Date        `json:"actual_check_in"`
 	ActualCheckOut pgtype.Date        `json:"actual_check_out"`
+	Charge         pgtype.Int4        `json:"charge"`
+	ChargeOverride pgtype.Int4        `json:"charge_override"`
 }
 
 type Room struct {

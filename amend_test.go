@@ -228,8 +228,22 @@ func checkAmend(t *testing.T, pool *pgxpool.Pool, client *http.Client, base stri
 	}, "rooms")
 
 	// 3) 入力検証と古い version。
+	aCur, _ = c.patch(aCur, 200, url.Values{
+		"notes": {"理由なしメモ"},
+	})
+	if aCur.Notes != "理由なしメモ" {
+		t.Fatalf("notes=%q want 理由なしメモ", aCur.Notes)
+	}
+	var noReason string
+	if err := pool.QueryRow(ctx, `SELECT reason FROM reservation_history WHERE reservation_id = $1 ORDER BY version DESC LIMIT 1`, a.ID).Scan(&noReason); err != nil {
+		t.Fatalf("latest history: %v", err)
+	}
+	if noReason != "予約変更" {
+		t.Fatalf("reason=%q want 予約変更", noReason)
+	}
 	c.rejected(aCur, url.Values{
 		"check_out": {c.day(24)},
+		"reason":    {strings.Repeat("あ", 201)},
 	}, "reason")
 	c.rejected(aCur, url.Values{
 		"phone":     {""},

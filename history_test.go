@@ -66,6 +66,36 @@ func TestHistoryChanges(t *testing.T) {
 			after:  `{"booker_name":"A","notes":"同じ","rooms":[{"number":"201"}],"guests":[{"name":"花子"}]}`,
 			want:   []string{},
 		},
+		{
+			name:   "料金の変更",
+			before: `{"charge":null}`,
+			after:  `{"charge":24000}`,
+			want:   []string{"宿泊料金：なし → 24,000円"},
+		},
+		{
+			name:   "入金の追加",
+			before: `{"payments":[]}`,
+			after:  `{"payments":[{"id":1,"amount":10000,"method":"現金","confirmed":false,"voided":false}]}`,
+			want:   []string{"入金：現金 10,000円（未確認）"},
+		},
+		{
+			name:   "入金の確認",
+			before: `{"payments":[{"id":1,"amount":10000,"method":"現金","confirmed":false,"voided":false}]}`,
+			after:  `{"payments":[{"id":1,"amount":10000,"method":"現金","confirmed":true,"voided":false}]}`,
+			want:   []string{"入金：現金 10,000円（確認済み）"},
+		},
+		{
+			name:   "入金の取消",
+			before: `{"payments":[{"id":1,"amount":10000,"method":"現金","confirmed":true,"voided":false}]}`,
+			after:  `{"payments":[{"id":1,"amount":10000,"method":"現金","confirmed":true,"voided":true}]}`,
+			want:   []string{"入金：現金 10,000円（取消済み）"},
+		},
+		{
+			name:   "旧形式は料金を比べない",
+			before: `{"reservation":{"booker_name":"A"}}`,
+			after:  `{"booker_name":"A","charge":24000,"payments":[{"id":1,"amount":10000,"method":"現金","confirmed":false,"voided":false}]}`,
+			want:   []string{},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

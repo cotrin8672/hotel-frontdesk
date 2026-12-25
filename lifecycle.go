@@ -50,13 +50,16 @@ func stateError(err error) int {
 // reservationView is both the API body and the audit snapshot.
 type reservationView struct {
 	db.Reservation
-	Rooms  []db.ListReservationRoomsRow `json:"rooms"`
-	Guests []db.ListGuestsRow           `json:"guests"`
+	Rooms    []db.ListReservationRoomsRow `json:"rooms"`
+	Guests   []db.ListGuestsRow           `json:"guests"`
+	Payments []db.ListPaymentsRow         `json:"payments"`
 }
 
 type reservationResponse struct {
 	reservationView
 	Missing []string `json:"missing"`
+	Paid    int64    `json:"paid"`
+	Balance *int64   `json:"balance"`
 }
 
 func loadView(ctx context.Context, q *db.Queries, d db.Reservation) (reservationView, error) {
@@ -68,7 +71,11 @@ func loadView(ctx context.Context, q *db.Queries, d db.Reservation) (reservation
 	if err != nil {
 		return reservationView{}, err
 	}
-	return reservationView{Reservation: d, Rooms: rooms, Guests: guests}, nil
+	payments, err := q.ListPayments(ctx, d.ID)
+	if err != nil {
+		return reservationView{}, err
+	}
+	return reservationView{Reservation: d, Rooms: rooms, Guests: guests, Payments: payments}, nil
 }
 
 func recordHistory(ctx context.Context, q *db.Queries, actor int64, reason string, before *reservationView, after reservationView) error {
@@ -357,7 +364,18 @@ func sendReservation(ctx context.Context, w http.ResponseWriter, status int, q *
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(reservationResponse{reservationView: view, Missing: missingFields(d, view.Rooms)})
+	var paid int64
+	for _, p := range view.Payments {
+		if p.Confirmed && !p.Voided {
+			paid += int64(p.Amount)
+		}
+	}
+	var balance *int64
+	if view.Charge.Valid {
+		b := int64(view.Charge.Int32) - paid
+		balance = &b
+	}
+	json.NewEncoder(w).Encode(reservationResponse{reservationView: view, Missing: missingFields(d, view.Rooms), Paid: paid, Balance: balance})
 }
 
 func lifecycleRoutes(mux *http.ServeMux, pool *pgxpool.Pool) {

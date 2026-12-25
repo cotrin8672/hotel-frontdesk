@@ -59,7 +59,8 @@ func roomResult(w http.ResponseWriter, affected int64, err error, zero int) {
 		w.WriteHeader(204)
 	case err == nil:
 		w.WriteHeader(zero)
-	case code == "23505" || code == "23P01":
+	// 40P01: concurrent inserts of the same period can deadlock on the exclusion constraint, which means the other one won.
+	case code == "23505" || code == "23P01" || code == "40P01":
 		w.WriteHeader(409)
 	case errors.Is(err, errInvalidRoom) || code == "23514" || code == "22001" || code == "23503" || code == "23502":
 		w.WriteHeader(422)

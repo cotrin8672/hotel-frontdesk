@@ -5,6 +5,7 @@ type Reservation = {
   check_in: string; check_out: string; adults: number; children: number; arrival_time: string | null;
   parking: string; breakfast: string; dinner: string; version: number; rooms: string; room_type: string;
   guests_missing: boolean; cleaning: string; occupied: string;
+  charge: number | null; paid: number;
 };
 type Cleaning = { id: number; number: string; room_type: string; booker_name: string | null; arrival_time: string | null };
 type TodayData = { date: string; arrived: number; departed: number; vacant: number; reservations: Reservation[]; cleaning: Cleaning[] };
@@ -17,6 +18,8 @@ const md = (s: string) => `${Number(s.slice(5, 7))}/${Number(s.slice(8, 10))}`;
 const nights = (from: string, to: string) => Math.max(0, Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000));
 const guests = (r: Reservation) => `${(r.adults ?? 0) + (r.children ?? 0)}名`;
 const displayName = (r: Reservation) => r.booker_name || r.booker_kana || "氏名未入力";
+const yen = (n: number) => `${n.toLocaleString("ja-JP")}円`;
+const due = (r: Reservation) => r.charge == null ? null : r.charge - r.paid;
 const blocker = (r: Reservation, date: string) => {
   const reasons: string[] = [];
   if (r.guests_missing) reasons.push("宿泊者名を登録してください");
@@ -149,7 +152,8 @@ export default function Today(p: { login: string; expired: () => void; open: (id
       `${displayName(r)}様をチェックインしました`, "ほかの人が更新しました。最新の一覧を確認してください。");
   };
   const doCheckOut = (r: Reservation) => {
-    if (!window.confirm(`${displayName(r)}様（${r.rooms || "部屋未定"}）をチェックアウトしますか？この操作は取り消せません。`)) return;
+    const u = due(r);
+    if (!window.confirm(`${displayName(r)}様（${r.rooms || "部屋未定"}）をチェックアウトしますか？${u != null && u > 0 ? `未収が ${yen(u)} あります。` : ""}この操作は取り消せません。`)) return;
     void post(`out-${r.id}`, `/api/reservations/${r.id}/checkout`, new URLSearchParams({ version: String(r.version) }),
       `${displayName(r)}様をチェックアウトしました`, "ほかの人が更新しました。最新の一覧を確認してください。");
   };
@@ -194,6 +198,7 @@ export default function Today(p: { login: string; expired: () => void; open: (id
                         <Show when={r.check_in < date()}><Flag tone="warn">{md(r.check_in)}到着予定を過ぎています</Flag></Show>
                         <Show when={r.cleaning}><Flag tone="warn">{r.cleaning} 清掃待ち</Flag></Show>
                         <Show when={r.occupied}><Flag tone="warn">{r.occupied} 前のお客様が滞在中</Flag></Show>
+                        <Show when={due(r) !== null && due(r)! > 0}><Flag tone="info">未収 {yen(due(r)!)}</Flag></Show>
                       </>}
                       action={<>
                         <button type="button" class="btn-primary w-full" disabled={!!why() || !!busy()}
@@ -211,7 +216,12 @@ export default function Today(p: { login: string; expired: () => void; open: (id
                     detail={`${nights(r.check_in, r.check_out)}泊・${guests(r)}・${r.room_type}`}
                     services={<Services r={r} />}
                     onOpen={() => p.open(String(r.id))}
-                    flags={<Show when={r.check_out < date()}><Flag tone="warn">{md(r.check_out)}出発予定を過ぎています</Flag></Show>}
+                    flags={<>
+                      <Show when={r.check_out < date()}><Flag tone="warn">{md(r.check_out)}出発予定を過ぎています</Flag></Show>
+                      <Show when={due(r) !== null && due(r)! > 0}><Flag tone="warn">未収 {yen(due(r)!)}</Flag></Show>
+                      <Show when={due(r) !== null && due(r)! === 0}><Flag tone="info">精算済</Flag></Show>
+                      <Show when={due(r) !== null && due(r)! < 0}><Flag tone="warn">過入金 {yen(-due(r)!)}</Flag></Show>
+                    </>}
                     action={<button type="button" class="btn-primary w-full" disabled={!!busy()} onClick={() => doCheckOut(r)}>チェックアウト</button>} />
                 )}
               </For>
@@ -222,6 +232,7 @@ export default function Today(p: { login: string; expired: () => void; open: (id
                   <Row name={displayName(r)} rooms={r.rooms} lead={`〜${md(r.check_out)}`}
                     detail={`残り${nights(date(), r.check_out)}泊・${guests(r)}`}
                     services={<Services r={r} />}
+                    flags={<Show when={due(r) !== null && due(r)! > 0}><Flag tone="info">未収 {yen(due(r)!)}</Flag></Show>}
                     onOpen={() => p.open(String(r.id))} />
                 )}
               </For>

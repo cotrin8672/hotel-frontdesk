@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 )
@@ -70,8 +71,22 @@ func checkAmendStaying(c *amendClient) {
 		"rooms":  {c.roomsJSON(s, 1)},
 		"reason": {reason},
 	}, "rooms")
-	c.rejected(s, url.Values{
+	s, _ = c.patch(s, 200, url.Values{
 		"notes": {"理由なしメモ"},
+	})
+	if s.Notes != "理由なしメモ" {
+		t.Fatalf("notes=%q want 理由なしメモ", s.Notes)
+	}
+	var noReason string
+	if err := c.pool.QueryRow(ctx, `SELECT reason FROM reservation_history WHERE reservation_id = $1 ORDER BY version DESC LIMIT 1`, s.ID).Scan(&noReason); err != nil {
+		t.Fatalf("latest history reason: %v", err)
+	}
+	if noReason != "予約変更" {
+		t.Fatalf("latest history reason=%q want %q", noReason, "予約変更")
+	}
+	c.rejected(s, url.Values{
+		"notes":  {"変更しないメモ"},
+		"reason": {strings.Repeat("あ", 201)},
 	}, "reason")
 	s, _ = c.patch(s, 200, url.Values{
 		"notes":           {"宿泊中メモ"},

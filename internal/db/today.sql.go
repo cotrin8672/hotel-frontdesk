@@ -99,7 +99,9 @@ func (q *Queries) TodayCounts(ctx context.Context, today pgtype.Date) (TodayCoun
 
 const todayReservations = `-- name: TodayReservations :many
 SELECT r.id, r.reservation_no, r.booker_name, r.booker_kana, r.state, r.check_in, r.check_out,
-  r.adults, r.children, r.arrival_time, r.parking, r.breakfast, r.dinner, r.version,
+  r.adults, r.children, r.arrival_time, r.parking, r.breakfast, r.dinner, r.version, r.charge,
+  COALESCE((SELECT sum(p.amount) FROM payments p WHERE p.reservation_id = r.id
+    AND p.confirmed_at IS NOT NULL AND p.voided_at IS NULL), 0)::bigint AS paid,
   COALESCE(a.numbers,'')::text AS rooms,
   COALESCE(a.types,'')::text AS room_type,
   COALESCE(a.guests_missing,true)::boolean AS guests_missing,
@@ -144,6 +146,8 @@ type TodayReservationsRow struct {
 	Breakfast     string      `json:"breakfast"`
 	Dinner        string      `json:"dinner"`
 	Version       int32       `json:"version"`
+	Charge        pgtype.Int4 `json:"charge"`
+	Paid          int64       `json:"paid"`
 	Rooms         string      `json:"rooms"`
 	RoomType      string      `json:"room_type"`
 	GuestsMissing bool        `json:"guests_missing"`
@@ -175,6 +179,8 @@ func (q *Queries) TodayReservations(ctx context.Context, today pgtype.Date) ([]T
 			&i.Breakfast,
 			&i.Dinner,
 			&i.Version,
+			&i.Charge,
+			&i.Paid,
 			&i.Rooms,
 			&i.RoomType,
 			&i.GuestsMissing,

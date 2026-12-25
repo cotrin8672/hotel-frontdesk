@@ -1,6 +1,8 @@
 -- name: TodayReservations :many
 SELECT r.id, r.reservation_no, r.booker_name, r.booker_kana, r.state, r.check_in, r.check_out,
-  r.adults, r.children, r.arrival_time, r.parking, r.breakfast, r.dinner, r.version,
+  r.adults, r.children, r.arrival_time, r.parking, r.breakfast, r.dinner, r.version, r.charge,
+  COALESCE((SELECT sum(p.amount) FROM payments p WHERE p.reservation_id = r.id
+    AND p.confirmed_at IS NOT NULL AND p.voided_at IS NULL), 0)::bigint AS paid,
   COALESCE(a.numbers,'')::text AS rooms,
   COALESCE(a.types,'')::text AS room_type,
   COALESCE(a.guests_missing,true)::boolean AS guests_missing,

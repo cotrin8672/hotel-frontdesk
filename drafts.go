@@ -8,6 +8,7 @@ import (
 	"net/mail"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -110,7 +111,7 @@ func parseDraft(f url.Values) (db.CreateDraftParams, map[string]string) {
 		BookerName: text("booker_name", 100), BookerKana: text("booker_kana", 100),
 		Phone: text("phone", 100), Email: text("email", 254), Notes: text("notes", 2000),
 		CheckIn: in, CheckOut: out, Adults: count("adults"), Children: count("children"),
-		ArrivalTime: text("arrival_time", 5),
+		ArrivalTime: text("arrival_time", 5), ChargeOverride: count("charge_override"),
 	}
 	validateContact(input, problems)
 	input.Parking, input.ParkingCount = serviceChoice("parking", f.Get("parking"), count("parking_count"), input, problems)
@@ -160,7 +161,7 @@ func draftFields(d db.Reservation) map[string]string {
 		"booker_name": d.BookerName, "booker_kana": d.BookerKana, "phone": d.Phone, "email": d.Email, "notes": d.Notes,
 		"arrival_time": d.ArrivalTime, "parking": d.Parking, "breakfast": d.Breakfast, "dinner": d.Dinner,
 	}
-	for k, n := range map[string]pgtype.Int4{"adults": d.Adults, "children": d.Children, "parking_count": d.ParkingCount, "breakfast_count": d.BreakfastCount, "dinner_count": d.DinnerCount} {
+	for k, n := range map[string]pgtype.Int4{"adults": d.Adults, "children": d.Children, "parking_count": d.ParkingCount, "breakfast_count": d.BreakfastCount, "dinner_count": d.DinnerCount, "charge_override": d.ChargeOverride} {
 		if n.Valid {
 			values[k] = strconv.Itoa(int(n.Int32))
 		}
@@ -286,6 +287,19 @@ func createDraft(ctx context.Context, q *db.Queries, staff db.CurrentStaffRow, f
 	if len(problems) != 0 {
 		return db.Reservation{}, problems, nil
 	}
+	if input.ChargeOverride.Valid {
+		input.Charge = input.ChargeOverride
+	} else {
+		types := make([]string, len(rooms))
+		for i, room := range rooms {
+			types[i] = room.RoomType
+		}
+		charge, err := calcCharge(ctx, q, types, input.CheckIn, input.CheckOut, input.Adults, input.Children)
+		if err != nil {
+			return db.Reservation{}, nil, err
+		}
+		input.Charge = charge
+	}
 	created, err := q.CreateDraft(ctx, input)
 	if err != nil {
 		return db.Reservation{}, nil, err
@@ -344,12 +358,42 @@ func updateDraft(ctx context.Context, q *db.Queries, staff db.CurrentStaffRow, f
 	if len(problems) != 0 {
 		return db.Reservation{}, problems, nil
 	}
+	nextTypes := make([]string, 0, len(before.Rooms))
+	beforeTypes := make([]string, 0, len(before.Rooms))
+	if fields.Has("rooms") {
+		for _, room := range rooms {
+			nextTypes = append(nextTypes, room.RoomType)
+		}
+	} else {
+		for _, room := range before.Rooms {
+			nextTypes = append(nextTypes, room.RoomType)
+		}
+	}
+	for _, room := range before.Rooms {
+		beforeTypes = append(beforeTypes, room.RoomType)
+	}
+	charge := input.ChargeOverride
+	if !charge.Valid {
+		// Keep a stored charge unless it is a draft, absent, or its inputs changed, so later rate edits do not rewrite confirmed amounts.
+		if current.State == "draft" || !current.Charge.Valid ||
+			!sameDate(before.CheckIn, input.CheckIn) || !sameDate(before.CheckOut, input.CheckOut) ||
+			!sameInt4(before.Adults, input.Adults) || !sameInt4(before.Children, input.Children) ||
+			!sameInt4(before.ChargeOverride, input.ChargeOverride) || !slices.Equal(beforeTypes, nextTypes) {
+			charge, err = calcCharge(ctx, q, nextTypes, input.CheckIn, input.CheckOut, input.Adults, input.Children)
+			if err != nil {
+				return db.Reservation{}, nil, err
+			}
+		} else {
+			charge = current.Charge
+		}
+	}
 	updated, err := q.UpdateDraft(ctx, db.UpdateDraftParams{
 		ID: id, Version: version, BookerName: input.BookerName, BookerKana: input.BookerKana,
 		Phone: input.Phone, Email: input.Email, Notes: input.Notes, CheckIn: input.CheckIn, CheckOut: input.CheckOut,
 		Adults: input.Adults, Children: input.Children, ArrivalTime: input.ArrivalTime,
 		Parking: input.Parking, Breakfast: input.Breakfast, Dinner: input.Dinner,
 		ParkingCount: input.ParkingCount, BreakfastCount: input.BreakfastCount, DinnerCount: input.DinnerCount,
+		Charge: charge, ChargeOverride: input.ChargeOverride,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return current, nil, errConflict
@@ -377,7 +421,10 @@ func updateDraft(ctx context.Context, q *db.Queries, staff db.CurrentStaffRow, f
 	}
 	reason := "下書き編集"
 	if current.State != "draft" {
-		reason = "予約変更：" + strings.TrimSpace(fields.Get("reason"))
+		reason = "予約変更"
+		if r := strings.TrimSpace(fields.Get("reason")); r != "" {
+			reason += "：" + r
+		}
 	}
 	if err := recordHistory(ctx, q, staff.ID, reason, &before, view); err != nil {
 		return db.Reservation{}, nil, err

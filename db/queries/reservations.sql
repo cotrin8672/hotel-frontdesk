@@ -1,13 +1,14 @@
 -- name: CreateDraft :one
 INSERT INTO reservations (booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes,
-    arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+    arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, charge, charge_override)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
 RETURNING *;
 
 -- name: UpdateDraft :one
 UPDATE reservations SET booker_name=$1, booker_kana=$2, phone=$3, email=$4, check_in=$5, check_out=$6,
     adults=$7, children=$8, notes=$9, arrival_time=$10, parking=$11, breakfast=$12,
     dinner=$13, parking_count=$14, breakfast_count=$15, dinner_count=$16,
+    charge=$17, charge_override=$18,
     version=reservations.version+1, updated_at=now()
 WHERE reservations.id=sqlc.arg(id) AND reservations.version=sqlc.arg(version) AND state IN ('draft','confirmed','staying')
 RETURNING *;

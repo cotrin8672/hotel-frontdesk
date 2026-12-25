@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -273,5 +275,118 @@ func historyChanges(before, after []byte) []string {
 			}
 		}
 	}
+	if _, ok := b["charge"]; ok {
+		if _, ok := a["charge"]; ok {
+			old, now := yenValue(b["charge"]), yenValue(a["charge"])
+			if old != now {
+				changes = append(changes, "宿泊料金："+old+" → "+now)
+			}
+		}
+	}
+	oldPayments, oldHasPayments := paymentList(b)
+	newPayments, newHasPayments := paymentList(a)
+	if oldHasPayments && newHasPayments {
+		ids := make([]int64, 0, len(newPayments))
+		for id := range newPayments {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		for _, id := range ids {
+			now := newPayments[id]
+			old, existed := oldPayments[id]
+			if !existed || boolField(old, "confirmed") != boolField(now, "confirmed") ||
+				boolField(old, "voided") != boolField(now, "voided") {
+				changes = append(changes, paymentText(now))
+			}
+		}
+	}
 	return changes
+}
+
+func formatWithCommas(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	sign := ""
+	if strings.HasPrefix(s, "-") {
+		sign, s = "-", s[1:]
+	}
+	var b strings.Builder
+	b.WriteString(sign)
+	first := len(s) % 3
+	if first == 0 {
+		first = 3
+	}
+	b.WriteString(s[:first])
+	for i := first; i < len(s); i += 3 {
+		b.WriteByte(',')
+		b.WriteString(s[i : i+3])
+	}
+	return b.String()
+}
+
+func yenValue(v any) string {
+	if v == nil {
+		return "なし"
+	}
+	if n, ok := v.(json.Number); ok {
+		if i, err := n.Int64(); err == nil {
+			return formatWithCommas(i) + "円"
+		}
+		return n.String() + "円"
+	}
+	return displayValue(v) + "円"
+}
+
+func paymentList(m map[string]any) (map[int64]map[string]any, bool) {
+	raw, ok := m["payments"]
+	if !ok {
+		return nil, false
+	}
+	if raw == nil {
+		return map[int64]map[string]any{}, true
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return nil, false
+	}
+	payments := make(map[int64]map[string]any, len(list))
+	for _, item := range list {
+		p, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		n, ok := p["id"].(json.Number)
+		if !ok {
+			continue
+		}
+		id, err := n.Int64()
+		if err != nil {
+			continue
+		}
+		payments[id] = p
+	}
+	return payments, true
+}
+
+func boolField(m map[string]any, key string) bool {
+	v, _ := m[key].(bool)
+	return v
+}
+
+func paymentText(p map[string]any) string {
+	method, _ := p["method"].(string)
+	amount := displayValue(p["amount"])
+	if n, ok := p["amount"].(json.Number); ok {
+		if i, err := n.Int64(); err == nil {
+			amount = formatWithCommas(i)
+		} else {
+			amount = n.String()
+		}
+	}
+	status := "未確認"
+	if boolField(p, "voided") {
+		status = "取消済み"
+	} else if boolField(p, "confirmed") {
+		status = "確認済み"
+	}
+	return "入金：" + method + " " + amount + "円（" + status + "）"
 }

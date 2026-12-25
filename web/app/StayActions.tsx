@@ -171,6 +171,12 @@ export default function StayActions(p: { draft: Draft; login: string; updated: (
       setBusy(false);
     }
   }
+  const yen = (n: number) => `${n.toLocaleString("ja-JP")}円`;
+  const checkout = () => {
+    const b = d().balance;
+    if (b != null && b > 0 && !confirm(`未収が ${yen(b)} あります。このままチェックアウトしますか？`)) return;
+    void direct("checkout");
+  };
   async function direct(action: "checkin" | "checkout") {
     if (busy()) return;
     setBusy(true);
@@ -213,7 +219,7 @@ export default function StayActions(p: { draft: Draft; login: string; updated: (
       <p class="stay-info">割当客室：<strong>{r.number}</strong>（{r.assigned_type}）{r.starts_on} 〜 {r.ends_on}</p>
     }</For>
     <Show when={d().state === "staying"}>
-      <nav><button class="btn-primary" onClick={() => void direct("checkout")}>チェックアウト</button>
+      <nav><button class="btn-primary" onClick={checkout}>チェックアウト</button>
         <For each={assigned()}>{r =>
           <button disabled={today() >= String(d().check_out)} title={today() >= String(d().check_out) ? "出発日以降は移動できません。延泊する場合は編集で出発日を変更してください" : ""}
             onClick={() => show("move", r.id)}>{assigned().length === 1 ? "部屋移動" : `${r.number}を移動`}</button>

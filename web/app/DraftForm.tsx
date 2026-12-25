@@ -10,6 +10,7 @@ const groups = [
   ["check_in", "到着日", "date"], ["check_out", "出発日", "date"],
   ["adults", "大人", "number"], ["children", "子ども", "number"],
   ["arrival_time", "到着予定", "time"],
+  ["charge_override", "宿泊料金（円・空欄なら料金表で計算）", "number"],
   ] },
   { title: "食事・駐車の希望", items: [
   ["parking", "駐車場", "choice"], ["parking_count", "駐車台数", "number"],
@@ -23,7 +24,8 @@ const groups = [
 const fields = groups.map(group => group.items).flat();
 type Key = typeof fields[number][0];
 export type ReservationRoom = { id: number; room_type: string; stay_id: number | null; room_id: number | null; number: string | null; assigned_type: string | null; capacity: number | null; starts_on: string | null; ends_on: string | null };
-export type Draft = { id: string; reservation_no: string; version: number; state: string; missing: string[]; rooms: ReservationRoom[]; guests: { id: number; name: string; kana: string; reservation_room_id: number }[] } & Record<Key, string | number | null>;
+export type Payment = { id: number; amount: number; paid_on: string; method: string; reference: string; confirmed: boolean; voided: boolean; void_reason: string; staff: string };
+export type Draft = { id: string; reservation_no: string; version: number; state: string; missing: string[]; rooms: ReservationRoom[]; guests: { id: number; name: string; kana: string; reservation_room_id: number }[]; charge: number | null; payments: Payment[]; paid: number; balance: number | null } & Record<Key, string | number | null>;
 export const choices: Record<string, string> = { UNKNOWN: "未確認", YES: "あり", NO: "なし" };
 const display = (key: Key, value: string) => ["parking","breakfast","dinner"].includes(key) ? choices[value] : value || "未入力";
 
@@ -37,7 +39,10 @@ export function Detail(p: { draft: Draft }) {
     <h3>{group.title}</h3>
     <dl class="grid">
     <For each={group.items}>{([key, label]) =>
-      <div classList={{ wide: key === "notes" }}><dt>{label}</dt><dd>{display(key, String(p.draft[key] ?? ""))}</dd></div>}
+      <div classList={{ wide: key === "notes" }}><dt>{key === "charge_override" ? "宿泊料金" : label}</dt><dd>{key === "charge_override"
+        ? (p.draft.charge == null ? "未計算（料金表に無いか、手入力が必要です）"
+          : `${p.draft.charge.toLocaleString("ja-JP")}円${p.draft.charge_override != null && String(p.draft.charge_override) !== "" ? "（手入力）" : ""}`)
+        : display(key, String(p.draft[key] ?? ""))}</dd></div>}
     </For>
     <Show when={group.title === "日程・人数"}><For each={p.draft.rooms}>{(room, i) =>
       <div><dt>{p.draft.rooms.length > 1 ? `部屋${i() + 1} 希望部屋タイプ` : "希望部屋タイプ"}</dt><dd>{room.room_type || "未入力"}</dd></div>}
@@ -52,15 +57,25 @@ export function DraftForm(p: {
   initial?: Draft; latest?: Draft; issues: Record<string,string>;
   save: (body: URLSearchParams) => void; reopen: (d: Draft) => void;
 }) {
-  const [form, set] = createStore<Record<string,string>>(Object.fromEntries(fields.map(([k,,t]) =>
-    [k, String(p.initial?.[k] ?? (t === "choice" ? "UNKNOWN" : ""))])));
+  const initialForm: Record<string,string> = Object.fromEntries(fields.map(([k,,t]) =>
+    [k, String(p.initial?.[k] ?? (t === "choice" ? "UNKNOWN" : ""))]));
+  const [form, set] = createStore<Record<string,string>>({ ...initialForm });
   type Room = { id?: number; room_id: number | null; number: string | null; room_type: string };
   const initialRooms = p.initial?.rooms.map(r => ({ id: r.id, room_id: r.room_id, number: r.number, room_type: r.room_type }));
   const [rooms, setRooms] = createStore<Room[]>(initialRooms?.length ? initialRooms : [{ room_id: null, number: null, room_type: "" }]);
   const [reviewed, setReviewed] = createSignal(0);
   const [reason, setReason] = createSignal("");
-  const stayingEditable = new Set<string>(["check_out", "parking", "parking_count", "breakfast", "breakfast_count", "dinner", "dinner_count", "notes"]);
+  const stayingEditable = new Set<string>(["check_out", "charge_override", "parking", "parking_count", "breakfast", "breakfast_count", "dinner", "dinner_count", "notes"]);
   const state = () => (p.latest ?? p.initial)?.state ?? "draft";
+  const overrideNotice = () => {
+    if (!["confirmed", "staying"].includes(state())) return false;
+    if (!form.charge_override) return false;
+    const changed = (["check_in", "check_out", "adults", "children"] as const).some(k => form[k] !== initialForm[k]);
+    const origRooms = initialRooms?.length ? initialRooms : [{ room_type: "" }];
+    const roomsChanged = rooms.length !== origRooms.length ||
+      rooms.some((r, i) => r.room_type !== origRooms[i].room_type);
+    return changed || roomsChanged;
+  };
   const editable = () => !p.latest || ["draft", "confirmed", "staying"].includes(p.latest.state);
   const locked = (key: Key) => state() === "staying" && !stayingEditable.has(key);
   function change(key: Key, el: HTMLSelectElement) {
@@ -140,6 +155,9 @@ export function DraftForm(p: {
               disabled={locked(key) || (key.endsWith("_count") && form[key.split("_")[0]] !== "YES" && !form[key])}
               onInput={e => set(key,e.currentTarget.value)} />}
           <Show when={p.issues[key]}><span role="alert">{p.issues[key]}</span></Show>
+          <Show when={key === "charge_override" && overrideNotice()}>
+            <span class="block text-xs text-amber-700" role="status">手入力の料金は自動では変わりません。必要なら直してください。</span>
+          </Show>
         </label>}
       </For>
       <Show when={group.title === "日程・人数"}>
@@ -165,15 +183,15 @@ export function DraftForm(p: {
     </article>}</For>
     </div>
     <Show when={state() !== "draft"}>
-      <label>変更理由（履歴に残ります）
-        <input type="text" required maxlength={200} value={reason()} onInput={e => setReason(e.currentTarget.value)} />
+      <label>変更理由（任意・履歴に残ります）
+        <input type="text" maxlength={200} value={reason()} onInput={e => setReason(e.currentTarget.value)} />
         <Show when={p.issues.reason}><span role="alert">{p.issues.reason}</span></Show>
       </label>
     </Show>
     <footer>
       <Show when={state() === "draft"} fallback={
         <>変更は保存時に確定します。部屋が空いていない日程には変更できません。
-          <Show when={state() === "staying"}>出発日・食事・駐車場・備考だけ変更できます。</Show>
+          <Show when={state() === "staying"}>出発日・食事・駐車場・備考・宿泊料金だけ変更できます。</Show>
         </>
       }>下書きでは客室を確保しません。離席前に保存してください（15分で自動ログアウト）。</Show>
       <button class="btn-primary" disabled={!!p.latest && (reviewed() !== p.latest.version || !editable())}>{p.initial ? "変更を保存" : "下書き保存"}</button>

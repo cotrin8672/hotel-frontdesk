@@ -3,6 +3,7 @@ import { choices, Detail, DraftForm, type Draft } from "./DraftForm";
 import StayActions, { stateLabel } from "./StayActions";
 import Guests from "./Guests";
 import History from "./History";
+import Billing from "./Billing";
 
 type Row = Pick<Draft, "id" | "reservation_no" | "booker_name" | "booker_kana" | "check_in" | "check_out" | "adults" | "children">
   & { room_type: string; room_count: number; total: number; state: string; version: number; parking: string; breakfast: string; dinner: string; updated_at: string };
@@ -13,8 +14,9 @@ export default function Drafts(p: { login: string; expired: () => void }) {
   const [draft, setDraft] = createSignal<Draft>();
   const [editing, setEditing] = createSignal(false);
   const [guestEditing, setGuestEditing] = createSignal(false);
+  const [billingEditing, setBillingEditing] = createSignal(false);
   const [pending, setPending] = createSignal<string>();
-  const dirty = () => editing() || guestEditing();
+  const dirty = () => editing() || guestEditing() || billingEditing();
   const [latest, setLatest] = createSignal<Draft>();
   const [offset, setOffset] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
@@ -179,6 +181,7 @@ export default function Drafts(p: { login: string; expired: () => void }) {
                 <StayActions draft={d()} login={p.login} expired={p.expired} updated={updated} />
               </fieldset>
               <Guests draft={d()} login={p.login} expired={p.expired} updated={updated} onEditing={setGuestEditing} />
+              <Billing draft={d()} login={p.login} expired={p.expired} updated={updated} onEditing={setBillingEditing} />
               <History id={id} version={d().version} login={p.login} expired={p.expired} />
               <nav class="mt-3"><Show when={["draft", "confirmed", "staying"].includes(d().state)}><button onClick={() => {
                 if (!dirty() || confirm("未保存の入力を破棄して編集しますか？")) open(d(), true);

@@ -184,11 +184,6 @@ func checkToday(t *testing.T, pool *pgxpool.Pool, client *http.Client, base stri
 
 	// c)
 	tomorrow = cancel(tomorrow)
-	{
-		var dbg string
-		_ = pool.QueryRow(ctx, `SELECT coalesce(string_agg(p.id::text || ':' || p.kind || ':' || p.starts_on::text || ':' || p.ends_on::text || ':rel=' || (p.released_at IS NOT NULL)::text || ':vac=' || (p.vacated_at IS NOT NULL)::text || ':cln=' || (p.cleaned_at IS NOT NULL)::text, ','), '') FROM room_periods p WHERE p.room_id=$1`, c.rooms["603"]).Scan(&dbg)
-		t.Logf("v=%+v 603=%s periods=%s", v, dbg, "")
-	}
 	v = c.must(200, "POST", "/"+v.ID.String()+"/move", url.Values{
 		"version":             {fmt.Sprint(v.Version)},
 		"reservation_room_id": {fmt.Sprint(v.Rooms[0].ID)},

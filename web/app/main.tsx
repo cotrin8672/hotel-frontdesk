@@ -5,6 +5,7 @@ import Drafts from "./Drafts";
 import Account from "./Account";
 import Rooms from "./Rooms";
 import Today from "./Today";
+import Settings from "./Settings";
 
 type User = { login_id: string; role: "staff" | "admin"; must_change: boolean };
 const iconPaths: Record<string, string> = {
@@ -13,6 +14,7 @@ const iconPaths: Record<string, string> = {
   plus: "M12 5v14M5 12h14",
   staff: "M16 21v-7M8 21v-7M12 3a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM4 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2",
   key: "M15 7a4 4 0 1 1-1.2 7.8L7 21H3v-4l6.2-6.8A4 4 0 0 1 15 7z",
+  yen: "M6 4l6 8 6-8M12 12v8M8 13h8M8 16h8",
   sun: "M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
 };
 function Icon(p: { name: string; class?: string }) {
@@ -22,7 +24,7 @@ const todayLabel = () => new Intl.DateTimeFormat("ja-JP", { year: "numeric", mon
 
 function App() {
   const [user, setUser] = createSignal<User>();
-  const [page, setPage] = createSignal<"today" | "drafts" | "rooms" | "staff" | "password">("today");
+  const [page, setPage] = createSignal<"today" | "drafts" | "rooms" | "settings" | "staff" | "password">("today");
   const tabs = new BroadcastChannel("frontdesk-session");
   const pendingLogout = "frontdesk:logout-pending";
   const expire = () => { setUser(undefined); setError("再度ログインしてください"); };
@@ -91,7 +93,7 @@ function App() {
     { key: "today" as const, label: "今日", icon: "sun" },
     { key: "drafts" as const, label: "予約", icon: "list" },
     { key: "rooms" as const, label: "客室", icon: "rooms" },
-    ...(user()?.role === "admin" ? [{ key: "staff" as const, label: "スタッフ管理", icon: "staff" }] : []),
+    ...(user()?.role === "admin" ? [{ key: "settings" as const, label: "料金設定", icon: "yen" }, { key: "staff" as const, label: "スタッフ管理", icon: "staff" }] : []),
     { key: "password" as const, label: "パスワード変更", icon: "key" },
   ];
   const newReservation = () => {
@@ -159,6 +161,9 @@ function App() {
           <main class="px-4 py-5 md:px-8 md:py-6" classList={{ desk: page() !== "today" }}>
             <Show when={page() === "rooms"}>
               <Rooms login={user()!.login_id} admin={user()!.role === "admin"} expired={expire} />
+            </Show>
+            <Show when={page() === "settings"}>
+              <Settings login={user()!.login_id} expired={expire} />
             </Show>
             <Show when={page() === "password" || page() === "staff"}>
               <Account login={user()!.login_id} staff={page() === "staff"} expired={expire}

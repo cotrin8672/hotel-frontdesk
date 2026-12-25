@@ -42,9 +42,9 @@ func (q *Queries) AddReservationRoom(ctx context.Context, arg AddReservationRoom
 
 const createDraft = `-- name: CreateDraft :one
 INSERT INTO reservations (booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes,
-    arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
-RETURNING id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out
+    arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, charge, charge_override)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+RETURNING id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out, charge, charge_override
 `
 
 type CreateDraftParams struct {
@@ -64,6 +64,8 @@ type CreateDraftParams struct {
 	ParkingCount   pgtype.Int4 `json:"parking_count"`
 	BreakfastCount pgtype.Int4 `json:"breakfast_count"`
 	DinnerCount    pgtype.Int4 `json:"dinner_count"`
+	Charge         pgtype.Int4 `json:"charge"`
+	ChargeOverride pgtype.Int4 `json:"charge_override"`
 }
 
 func (q *Queries) CreateDraft(ctx context.Context, arg CreateDraftParams) (Reservation, error) {
@@ -84,6 +86,8 @@ func (q *Queries) CreateDraft(ctx context.Context, arg CreateDraftParams) (Reser
 		arg.ParkingCount,
 		arg.BreakfastCount,
 		arg.DinnerCount,
+		arg.Charge,
+		arg.ChargeOverride,
 	)
 	var i Reservation
 	err := row.Scan(
@@ -112,6 +116,8 @@ func (q *Queries) CreateDraft(ctx context.Context, arg CreateDraftParams) (Reser
 		&i.UpdatedAt,
 		&i.ActualCheckIn,
 		&i.ActualCheckOut,
+		&i.Charge,
+		&i.ChargeOverride,
 	)
 	return i, err
 }
@@ -126,7 +132,7 @@ func (q *Queries) DeleteGuests(ctx context.Context, reservationID pgtype.UUID) e
 }
 
 const getDraft = `-- name: GetDraft :one
-SELECT id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out FROM reservations WHERE id = $1 AND state = 'draft'
+SELECT id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out, charge, charge_override FROM reservations WHERE id = $1 AND state = 'draft'
 `
 
 func (q *Queries) GetDraft(ctx context.Context, id pgtype.UUID) (Reservation, error) {
@@ -158,12 +164,14 @@ func (q *Queries) GetDraft(ctx context.Context, id pgtype.UUID) (Reservation, er
 		&i.UpdatedAt,
 		&i.ActualCheckIn,
 		&i.ActualCheckOut,
+		&i.Charge,
+		&i.ChargeOverride,
 	)
 	return i, err
 }
 
 const getReservation = `-- name: GetReservation :one
-SELECT id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out FROM reservations WHERE id = $1
+SELECT id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out, charge, charge_override FROM reservations WHERE id = $1
 `
 
 func (q *Queries) GetReservation(ctx context.Context, id pgtype.UUID) (Reservation, error) {
@@ -195,12 +203,14 @@ func (q *Queries) GetReservation(ctx context.Context, id pgtype.UUID) (Reservati
 		&i.UpdatedAt,
 		&i.ActualCheckIn,
 		&i.ActualCheckOut,
+		&i.Charge,
+		&i.ChargeOverride,
 	)
 	return i, err
 }
 
 const getReservationForUpdate = `-- name: GetReservationForUpdate :one
-SELECT id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out FROM reservations WHERE id = $1 FOR UPDATE
+SELECT id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out, charge, charge_override FROM reservations WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) GetReservationForUpdate(ctx context.Context, id pgtype.UUID) (Reservation, error) {
@@ -232,6 +242,8 @@ func (q *Queries) GetReservationForUpdate(ctx context.Context, id pgtype.UUID) (
 		&i.UpdatedAt,
 		&i.ActualCheckIn,
 		&i.ActualCheckOut,
+		&i.Charge,
+		&i.ChargeOverride,
 	)
 	return i, err
 }
@@ -615,7 +627,7 @@ const setReservationState = `-- name: SetReservationState :one
 UPDATE reservations SET state = $1::text, version = version + 1, updated_at = now(),
     actual_check_in = COALESCE($2::date, actual_check_in),
     actual_check_out = COALESCE($3::date, actual_check_out)
-WHERE id = $4 RETURNING id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out
+WHERE id = $4 RETURNING id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out, charge, charge_override
 `
 
 type SetReservationStateParams struct {
@@ -659,6 +671,8 @@ func (q *Queries) SetReservationState(ctx context.Context, arg SetReservationSta
 		&i.UpdatedAt,
 		&i.ActualCheckIn,
 		&i.ActualCheckOut,
+		&i.Charge,
+		&i.ChargeOverride,
 	)
 	return i, err
 }
@@ -667,9 +681,10 @@ const updateDraft = `-- name: UpdateDraft :one
 UPDATE reservations SET booker_name=$1, booker_kana=$2, phone=$3, email=$4, check_in=$5, check_out=$6,
     adults=$7, children=$8, notes=$9, arrival_time=$10, parking=$11, breakfast=$12,
     dinner=$13, parking_count=$14, breakfast_count=$15, dinner_count=$16,
+    charge=$17, charge_override=$18,
     version=reservations.version+1, updated_at=now()
-WHERE reservations.id=$17 AND reservations.version=$18 AND state IN ('draft','confirmed','staying')
-RETURNING id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out
+WHERE reservations.id=$19 AND reservations.version=$20 AND state IN ('draft','confirmed','staying')
+RETURNING id, facility_id, reservation_no, state, version, booker_name, booker_kana, phone, email, check_in, check_out, adults, children, notes, created_at, arrival_time, parking, breakfast, dinner, parking_count, breakfast_count, dinner_count, updated_at, actual_check_in, actual_check_out, charge, charge_override
 `
 
 type UpdateDraftParams struct {
@@ -689,6 +704,8 @@ type UpdateDraftParams struct {
 	ParkingCount   pgtype.Int4 `json:"parking_count"`
 	BreakfastCount pgtype.Int4 `json:"breakfast_count"`
 	DinnerCount    pgtype.Int4 `json:"dinner_count"`
+	Charge         pgtype.Int4 `json:"charge"`
+	ChargeOverride pgtype.Int4 `json:"charge_override"`
 	ID             pgtype.UUID `json:"id"`
 	Version        int32       `json:"version"`
 }
@@ -711,6 +728,8 @@ func (q *Queries) UpdateDraft(ctx context.Context, arg UpdateDraftParams) (Reser
 		arg.ParkingCount,
 		arg.BreakfastCount,
 		arg.DinnerCount,
+		arg.Charge,
+		arg.ChargeOverride,
 		arg.ID,
 		arg.Version,
 	)
@@ -741,6 +760,8 @@ func (q *Queries) UpdateDraft(ctx context.Context, arg UpdateDraftParams) (Reser
 		&i.UpdatedAt,
 		&i.ActualCheckIn,
 		&i.ActualCheckOut,
+		&i.Charge,
+		&i.ChargeOverride,
 	)
 	return i, err
 }

@@ -17,14 +17,14 @@ import (
 
 var amendPeriodKeys = []string{"booker_name", "booker_kana", "phone", "email", "check_in", "adults", "children", "arrival_time"}
 
-const amendReasonProblem = "変更理由を200文字以内で入力してください"
+const amendReasonProblem = "変更理由は200文字以内で入力してください"
 const stayLockedProblem = "宿泊中は変更できません"
 
 func amendProblems(before reservationView, fields url.Values, rooms []roomInput) map[string]string {
 	problems := map[string]string{}
 	rawReason := fields.Get("reason")
 	reason := strings.TrimSpace(rawReason)
-	if reason == "" || !utf8.ValidString(rawReason) || strings.ContainsRune(rawReason, 0) || utf8.RuneCountInString(reason) > 200 {
+	if reason != "" && (!utf8.ValidString(rawReason) || strings.ContainsRune(rawReason, 0) || utf8.RuneCountInString(reason) > 200) {
 		problems["reason"] = amendReasonProblem
 	}
 	if before.State == "staying" {
